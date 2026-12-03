@@ -110,8 +110,8 @@ for user in [admin, cashier1, cashier2, waiter1..3, kitchen1, kitchen2]:
 
 Assertions:
 
-- **8 × 200** (or `202` where MFA is enrolled) — the eighth login is not throttled by the previous seven. A shift change must never lock the team out.
-- The per-IP ceiling that *would* trip (`60/min` venue) is untouched at 8 requests; with 61 requests from the venue address the 61st returns **429** with `Retry-After` — the ceiling still exists, it just isn't reached by normal use.
+- **8 × 202** — every login returns an MFA challenge (TOTP is mandatory for all four roles, D-09), and the eighth is not throttled by the previous seven. A shift change must never lock the team out.
+- The per-IP ceiling that *would* trip (**20/min** venue) is untouched at 8 requests; the 21st login from the venue address within the same minute returns **429** with `Retry-After` — the ceiling still exists, it just isn't reached by normal use. The same ceiling applies to `/auth/mfa/verify`, which is the second half of every one of those logins.
 - **6 wrong passwords against one account** (`cashier1@`) from the same address:
   - the first 5 return **401 `INVALID_CREDENTIALS`** (generic, no enumeration),
   - the account is then locked → **423 `ACCOUNT_LOCKED`** with `Retry-After`, driven by `users.failed_login_count` / `locked_until`,
@@ -120,6 +120,16 @@ Assertions:
   - no `IP_ADDRESS` budget or block was created for `10.20.7.42`.
 - **Off-site counterpart:** 6 wrong passwords against `waiter1@` from `203.0.113.9` lock only that account; the 11th login attempt overall from that address hits the strict off-site ceiling (**429**), while the venue address is unaffected.
 - `/auth/mfa/verify` and `/auth/refresh` follow the same keying: one account's expired-code fumbling does not slow another account's refresh.
+
+### V9 — TOTP is mandatory for every role, behind a bounded grace window (D-09)
+
+- `POST /admin/users` creates `waiter4@` → `mfaRequired: true`, `mfaEnabled: false`, `mfaGraceEndsAt = now + 72 h`.
+- Password-only login **inside** the window → **202** `{ mfaRequired: true, mfaEnrolmentRequired: true, mfaGraceEndsAt }` and **no access token, no refresh cookie**. With that challenge, `GET /admin/users` → 401: the grace state can reach `/auth/mfa/enroll` and `/auth/mfa/confirm` and nothing else.
+- Fixture moves `mfaGraceEndsAt` into the past → the same password returns **403 `MFA_ENROLMENT_REQUIRED`** with no challenge. Repeat for a `KITCHEN` account: no role is exempt.
+- `POST /auth/mfa/enroll` → otpauth URI (`Cache-Control: no-store`); `POST /auth/mfa/confirm` with a wrong code → **401** and the secret is *not* activated; with the correct code → **200**, ten recovery codes returned once, `mfaEnabled: true`, `mfaGraceEndsAt: null`, `auth.mfa_enrolled` audited.
+- Next login: password → **202 challenge**; `POST /auth/mfa/verify` with the current TOTP → **200** tokens. Replaying the **same time-step** → **401** (`mfaLastUsedStep`); the next step works.
+- Recovery code authenticates **once**; a second use → 401, and when the last code is consumed every remaining code is invalidated.
+- `POST /admin/users/{id}/mfa/reset` (step-up) → `mfaEnabled: false` plus a fresh grace window, audited `user.mfa_reset`; an admin cannot reset their own MFA (dual control).
 
 ---
 

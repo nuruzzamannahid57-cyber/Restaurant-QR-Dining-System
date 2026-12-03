@@ -236,12 +236,18 @@ model User {
   failedLoginCount  Int       @default(0) @map("failed_login_count")
   lockedUntil       DateTime? @map("locked_until")
 
-  // MFA — mandatory for ADMIN/CASHIER, step-up for sensitive actions (ADR D-09).
+  // MFA — mandatory for EVERY staff role; step-up for sensitive actions (ADR D-09).
   mfaEnabled          Boolean   @default(false) @map("mfa_enabled")
-  mfaRequired         Boolean   @default(false) @map("mfa_required")
+  mfaRequired         Boolean   @default(true) @map("mfa_required")
   mfaSecretEncrypted  String?   @map("mfa_secret_encrypted") // envelope-encrypted TOTP seed
   mfaEnrolledAt       DateTime? @map("mfa_enrolled_at")
   mfaLastUsedAt       DateTime? @map("mfa_last_used_at")
+  // Highest accepted TOTP time-step; replaying the same 30 s window is rejected (D-09).
+  mfaLastUsedStep     Int?      @map("mfa_last_used_step")
+  // Enrolment grace window for a new (or MFA-reset) account. After this instant a
+  // password-only login fails closed with MFA_ENROLMENT_REQUIRED until enrolment
+  // is confirmed. Window length is RestaurantSettings.mfaEnrolmentGraceHours.
+  mfaGraceEndsAt      DateTime? @map("mfa_grace_ends_at")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -383,6 +389,9 @@ model RestaurantSettings {
   activationMaxAttemptsPerIp Int     @default(10) @map("activation_max_attempts_per_ip")
   activationTableLockMinutes Int     @default(5) @map("activation_table_lock_minutes")
   activationBackoffBaseSeconds Int   @default(2) @map("activation_backoff_base_seconds")
+
+  // TOTP enrolment grace for new staff accounts (ADR D-09). 0 = enrol before first session.
+  mfaEnrolmentGraceHours     Int      @default(72) @map("mfa_enrolment_grace_hours")
 
   // Step-up / dual control thresholds (ADR D-12).
   largeCashMfaThreshold      Decimal  @default(5000) @map("large_cash_mfa_threshold") @db.Decimal(12, 2)

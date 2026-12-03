@@ -91,17 +91,20 @@ Displayed with a range, not false precision. Out of scope for v1: per-cook routi
 
 **Where:** `DiningTable.activation*`, `ActivationAttempt`, `RestaurantSettings.activation*`, security.md §4.5 (D2), architecture.md §4.
 
-## D-09 — MFA: mandatory for ADMIN/CASHIER, step-up for sensitive actions
+## D-09 — MFA: mandatory for every staff role, step-up for sensitive actions
 
 **Concern:** a single stolen staff password gives full money-moving capability; 2FA that is "available" is 2FA that is off.
 
-**Decision:** TOTP (RFC 6238) enforced by role.
-- `mfaRequired` for `ADMIN` and `CASHIER`; login fails closed (no session) until enrolment completes; `mfaRecoveryCodes` (argon2id hashes, single use, regenerated on use-all).
+**Decision:** TOTP (RFC 6238) enforced for **every staff role** — `ADMIN`, `CASHIER`, `WAITER`, `KITCHEN` — with no role exemption.
+- `mfaRequired` is true for all staff accounts; a password alone never yields a session. `ADMIN`/`CASHIER` mattered most (money), but a waiter account can void a line and a kitchen account can mark food served: every role can move a table or a bill, so every role gets a second factor. Shared shift devices are the reason this was once scoped to two roles; the friction is paid once per device per shift, not per action.
+- **First-enrolment grace window** (`RestaurantSettings.mfaEnrolmentGraceHours`, default **72 h**, 0–168): a new or MFA-reset account gets `User.mfaGraceEndsAt = now + grace`. Inside the window a password login returns a challenge with `mfaEnrolmentRequired: true` and **no access token** — only `/auth/mfa/enroll` and `/auth/mfa/confirm` accept that state. After it, login fails closed with **403 `MFA_ENROLMENT_REQUIRED`** until enrolment is confirmed. Grace is per account, never per role, and an admin can set it to 0 to require enrolment before a first session.
+- `mfaRecoveryCodes` (argon2id hashes, single use, all invalidated when the last one is used or MFA is reset).
 - TOTP seed stored **envelope-encrypted** (`mfa_secret_encrypted`, AES-GCM with a KMS-held key), never in plaintext, never logged.
 - **Step-up re-auth (MFA re-prompt)** for: price/menu changes, refunds/voids/discounts, user create/role change/deactivate, table token or PIN regeneration, settings changes, large cash confirmation (`large_cash_mfa_threshold`). Recorded as `step_up_verified` on the affected row (`payments.step_up_verified`, `refunds.mfa_verified`).
-- `WAITER`/`KITCHEN` are not forced into TOTP (shared shift devices, high friction) but every action is attributed and audited; the operator may enable `mfaRequired` for them per user.
+- **One-time-code hygiene:** a TOTP step can be used once per account (`mfaLastUsedStep`); replaying the same 30-second window returns 401, and ±1 step drift is accepted so a slightly-off phone clock is not a support call.
+- Enrolment, verification, recovery-code use and MFA reset are audited (`auth.mfa_enrolled`, `auth.mfa_verified`, `auth.mfa_recovery_used`, `user.mfa_reset`) and alerted on repeated verification failures.
 
-**Where:** `User.mfa*`, `MfaRecoveryCode`, `RestaurantSettings.largeCashMfaThreshold`, `security/mfa.guard.ts`, `security/step-up.guard.ts`.
+**Where:** `User.mfa*` (incl. `mfaGraceEndsAt`), `MfaRecoveryCode`, `RestaurantSettings.mfaEnrolmentGraceHours`/`largeCashMfaThreshold`, `auth/mfa.service.ts`, `security/mfa.guard.ts`, `security/step-up.guard.ts`.
 
 ## D-10 — Password and token handling
 
@@ -122,7 +125,7 @@ Displayed with a range, not false precision. Out of scope for v1: per-cook routi
 
 **Decision:** three layers, with the **composite key as the primary limit**:
 1. **Account + IP pair** (`scope: account_ip`, 5 attempts / 5 min) — the primary limit. Failures against `cashier@` never slow `waiter2@` signing in from the same address, and vice versa. Applies to `/auth/login`, `/auth/mfa/verify` and (as `session_ip`) `/auth/refresh`.
-2. **Per-IP ceiling** — coarse second layer: strict off-site (10 / 5 min) and **much higher for venue traffic** (60 logins / min), because a venue address legitimately carries a shift change, several terminals and the office PC at once. It exists to stop a scripted flood, never to arbitrate one account.
+2. **Per-IP ceiling** — coarse second layer: strict off-site (10 / 5 min) and **looser for venue traffic** (**20 logins / min**), because a venue address legitimately carries a shift change, several terminals and the office PC at once. 20/min clears an eight-person shift change inside ten seconds and still bounds a scripted flood from one address; the same ceiling applies to `/auth/mfa/verify`, since every login now has two halves (D-09). It exists to stop a flood, never to arbitrate one account.
 3. **Per-account lockout with exponential backoff** — the real anti-guessing control. `users.failed_login_count` + `locked_until` follow the *account* regardless of address, so rotating IPs buys an attacker nothing. Short, self-clearing, clearable by a user-administering role, audited and alerted on spikes.
 
 Also **generic** `INVALID_CREDENTIALS` for both wrong password and unknown email, with the same code path cost (dummy argon2id verify for unknown users so timing is uniform), and no "this email exists" anywhere (password reset is admin-initiated only).
@@ -285,7 +288,7 @@ Also **generic** `INVALID_CREDENTIALS` for both wrong password and unknown email
 **Decision:** classify each request, then choose the key by class.
 - **Classification.** The resolved client address is matched against `RestaurantSettings.venueIpRanges` (CIDR list, admin-editable, audited on change, empty = everything off-site). A match marks the request `source = VENUE`. Classification only ever *relaxes* IP-keyed limits — it never grants access to anything, so forging it buys nothing.
 - **Keying.** For venue traffic, every IP-keyed control is replaced by a **`tableId` + device id** key (`X-Device-Id`, a first-party random value stored client-side; falls back to `tableId` alone when absent). Concretely: seating budgets become `DEVICE_TABLE` rows, activation lockout counts per device+table instead of per address, and the global IP throttle plus guest endpoint throttles count per session/table.
-- **Auth is the same problem, one step further.** Staff share the venue address too, so `/auth/login`, `/auth/mfa/verify` and `/auth/refresh` key **primarily on an account (or session) + IP pair** for everyone — that part needs no classification. The per-IP ceiling behind it *is* class-aware: strict off-site, much higher for venue traffic (60 logins/min), since it only exists to stop a scripted flood and a shift change is not an attack. Account lockout, which follows the account regardless of address, remains the real control (D-11).
+- **Auth is the same problem, one step further.** Staff share the venue address too, so `/auth/login`, `/auth/mfa/verify` and `/auth/refresh` key **primarily on an account (or session) + IP pair** for everyone — that part needs no classification. The per-IP ceiling behind it *is* class-aware: strict off-site, looser for venue traffic (20 logins/min), since it only exists to stop a scripted flood and a shift change is not an attack. Account lockout, which follows the account regardless of address, remains the real control (D-11).
 - **Never a blanket venue block.** `venueIpRanges` addresses never produce an `IP_ADDRESS` budget row. The only thing that can be blocked is one device at one table, or one table session.
 - **Off-set unchanged.** Non-venue traffic keeps strict per-IP limits and the D-24 strike/block rules; nothing was loosened for the internet.
 - **Visibility.** Seating requests from off-site addresses are flagged **"off-site"** in the waiter console and ranked **below** on-site requests (on-site first, oldest first within each group). They are not hidden — guests on mobile data are legitimate, they just deserve a second look.
