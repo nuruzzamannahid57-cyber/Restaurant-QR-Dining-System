@@ -2,7 +2,7 @@
 
 A production-ready, mobile-first QR dining platform for a single restaurant: guests scan a table QR, browse a bilingual (English / বাংলা) menu, order in multiple rounds, track cooking live, call a waiter, play a table-vs-table game, split and pay the bill (bKash / Nagad / Rocket, card or bank via SSLCommerz or aamarPay, or cash), and leave a moderated review. Staff get a kitchen display, waiter console, cashier console and an admin back office.
 
-Currency: **BDT (৳)** · Languages: **English + বাংলা** · Status: **Step 1 (architecture, ERD, schema) — awaiting approval**
+Currency: **BDT (৳)** · Languages: **English + বাংলা** · Status: **Step 1 (architecture, ERD, schema) — review round 1 applied, awaiting approval**
 
 ## Docs
 
@@ -10,15 +10,16 @@ Currency: **BDT (৳)** · Languages: **English + বাংলা** · Status: *
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | System diagram, repo layout, session & table-token model, realtime design, order state machine, ETA algorithm, billing/payments, games, security, deployment topology, build order |
 | [docs/erd.md](docs/erd.md) | ER diagrams per domain (identity/floor, menu/ordering, billing/reviews, games) plus snapshot, uniqueness and index notes |
-| [apps/api/prisma/schema.prisma](apps/api/prisma/schema.prisma) | Prisma schema — 28 models, 18 enums, validated with the Prisma 6.19 schema validator |
+| [docs/decisions.md](docs/decisions.md) | ADR log — table-activation PIN, URL session token, cash timeout, aggregator settlement, CSRF, per-station ETA |
+| [apps/api/prisma/schema.prisma](apps/api/prisma/schema.prisma) | Prisma schema — 28 models, 20 enums, validated with the Prisma 6.19 schema validator |
 
 ## Stack
 
 - **Web:** Next.js (App Router) + React + Tailwind CSS, PWA (installable, offline menu/cart), `next-intl` for en/bn
 - **API:** NestJS + TypeScript, REST for mutations, Socket.IO for realtime
 - **Data:** PostgreSQL 16 + Prisma (migrations as a release step)
-- **Auth:** JWT access + rotating refresh tokens, RBAC — `ADMIN`, `CASHIER`, `WAITER`, `KITCHEN`; guests use a signed table-token + short-lived session cookie
-- **Payments:** gateway adapter interface — SSLCommerz, aamarPay, MFS flows, cash, plus a mock adapter for local/test
+- **Auth:** JWT access + rotating refresh tokens, RBAC — `ADMIN`, `CASHIER`, `WAITER`, `KITCHEN`, with double-submit CSRF on cookie mutations; guests browse via the QR token then activate with the **4-digit PIN on the table card**, and carry the session by cookie *or* a hashed URL token
+- **Payments:** one aggregator (SSLCommerz *or* aamarPay) for card, bank and bKash/Nagad/Rocket, cash with timeout + cashier confirm, and a mock adapter for local/test
 - **Email:** Nodemailer (SMTP / Resend) with PDF bills
 - **Deploy:** Docker Compose; Render / Railway / VPS behind HTTPS
 

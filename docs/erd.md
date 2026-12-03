@@ -34,9 +34,13 @@ erDiagram
         uuid id PK
         int number UK
         string label
-        string token UK "128-bit random, /t/{token}"
+        string token UK "128-bit random, /t/{token} (browsing only)"
         datetime token_issued_at
         datetime token_revoked_at
+        string pin_hash "argon2id, 4-digit card PIN"
+        datetime pin_rotated_at
+        int pin_fail_count
+        datetime pin_locked_until
         enum status "FREE|OCCUPIED|BOOKED|BILL_REQUESTED|PAYING"
         boolean is_active
     }
@@ -44,10 +48,13 @@ erDiagram
         uuid id PK
         uuid table_id FK
         enum status "ACTIVE|CLOSED|EXPIRED"
+        enum origin "GUEST_PIN|STAFF_OPEN"
         datetime started_at
         datetime last_seen_at
         datetime expires_at
         datetime closed_at
+        string client_token_hash UK "URL fallback bearer, hashed"
+        datetime client_token_expires_at
     }
     bookings {
         uuid id PK
@@ -69,6 +76,11 @@ erDiagram
         string wifi_ssid
         string wifi_password
         boolean games_enabled
+        boolean require_table_pin
+        int pin_max_attempts
+        int pin_lock_minutes
+        int cash_timeout_minutes
+        json station_capacity "per-station cook slots"
         int session_ttl_minutes
         int booking_auto_release_minutes
     }
@@ -121,6 +133,7 @@ erDiagram
         string name_bn
         decimal price
         int prep_time_minutes
+        enum station "MAIN|GRILL|FRYER|DRINKS|DESSERT"
         boolean is_veg
         boolean is_available "live toggle"
         boolean is_active "soft delete"
@@ -253,6 +266,9 @@ erDiagram
         int split_share_count
         uuid confirmed_by_id FK
         datetime paid_at
+        datetime expires_at "cash TTL + abandoned online"
+        datetime cancelled_at
+        string cancel_reason
     }
     payment_items {
         uuid id PK
@@ -353,6 +369,8 @@ erDiagram
 
 - **Snapshots:** `order_items` and `order_item_add_ons` copy name/price at order time so menu edits never rewrite history. Bills snapshot VAT/service rates.
 - **Soft deletes:** `menu_items.is_active`, `add_ons.is_active`, `categories.is_active`, `dining_tables.is_active`. Hard deletes are blocked once referenced by orders/payments.
-- **Uniqueness:** `(business_date, order_number)` for human-friendly daily order numbers; `payments.idempotency_key`; `(gateway, gateway_transaction_id)` for webhook dedupe; `(session_id, order_item_id, type)` for one dish review per item per visit.
-- **Indexes:** order queue `(status, placed_at)`, floor `(status)`, waiter calls `(status, created_at)` and `(session_id, created_at)` for rate limiting, bookings `(status, auto_release_at)` for the auto-release job, reviews `(menu_item_id, status)` for live menu ratings.
+- **Uniqueness:** `(business_date, order_number)` for human-friendly daily order numbers; `payments.idempotency_key`; `(gateway, gateway_transaction_id)` for webhook dedupe; `(session_id, order_item_id, type)` for one dish review per item per visit; `table_sessions.client_token_hash` so a URL session token maps to exactly one session. Deliberately **not** constrained: one open cash payment per bill (split-by-equal needs several), and restaurant/staff reviews per visit (Postgres treats NULLs as distinct) — both guarded in the service layer.
+- **Indexes:** order queue `(status, placed_at)`, floor `(status)`, waiter calls `(status, created_at)` and `(session_id, created_at)` for rate limiting, bookings `(status, auto_release_at)` for the auto-release job, reviews `(menu_item_id, status)` for live menu ratings, `payments (status, expires_at)` for the cash/online expiry sweeper, `table_sessions (client_token_expires_at)` for token cleanup, `table_sessions (status, expires_at)` for session expiry.
+- **Activation state lives on `dining_tables`** (`pin_hash`, `pin_fail_count`, `pin_locked_until`) rather than on the session, because the lockout must survive a guest clearing cookies or opening a fresh browser — it is a per-card counter, not a per-session one.
+- **`client_token_hash` is cleared on session close**, so a shared or leaked URL stops working the moment the table is settled.
 - **Cascade policy:** session/order children cascade on delete in dev only; production uses soft deletes and `RESTRICT` on anything referenced by payments.
