@@ -14,10 +14,11 @@ Status: **Draft for approval** · Branch: `arena/114f6c63-restaurant-qr-dining-s
 | Realtime | Socket.IO (Redis adapter optional, off by default) |
 | PDF | `pdfkit` (QR sheets + e-bills) — no headless Chromium, keeps images small |
 | Email | Nodemailer transport; Resend via SMTP/API in production, JSON transport in dev |
-| Auth | Staff: JWT access (15 min) + rotating refresh (7 days), httpOnly cookies + CSRF double-submit. Guests: no login — static per-table QR token for **browsing only**, then a 4-digit card PIN activates a session; session carried by cookie **and** a hashed URL token |
+| Auth | Staff: argon2id + **mandatory TOTP MFA for ADMIN/CASHIER** + step-up MFA on sensitive actions; pinned-algorithm JWT (10 min) + rotating refresh with reuse detection, `__Host-` httpOnly cookies, CSRF double-submit, per-account/per-IP login throttling. Guests: no login — QR token for **browsing only**, staff-open or per-seating PIN activates; session carried by cookie **and** a hashed URL token |
 | Money | `DECIMAL(12,2)`, currency code `BDT`, symbol `৳` rendered client-side |
-| Table activation | **4-digit PIN printed on the table card** (argon2id hash + per-table lockout), with staff-open as a fallback and an admin kill-switch |
+| Table activation | **Staff-open by default**; optional **6-digit per-seating PIN** (argon2id, single-use, 15-min TTL, shown only on the staff console, never printed). Per-IP + per-table lockout, one-tap clear/re-issue |
 | Kitchen ETA | Per-station queue (MAIN/GRILL/FRYER/DRINKS/DESSERT) over **measured** cooking times, capacity factors, kitchen override wins |
+| Security baseline | **OWASP ASVS L2** target, full Top-10 mapping in [security.md](security.md); CSP + Trusted Types, hash-chained audit log, hosted-checkout-only payments (SAQ A), ClamAV-gated uploads |
 
 ## 2. High-level architecture
 
@@ -109,13 +110,15 @@ flowchart TB
 │           │   ├── payments/     # adapters, webhooks, idempotency, cash
 │           │   ├── reviews/      # dish/restaurant/staff, moderation
 │           │   ├── games/        # rooms, moves, leaderboard, prizes
-│           │   ├── analytics/    # DoD/MoM/YoY, exports
-│           │   ├── audit/        # audit log interceptor + viewer
-│           │   ├── mail/         # Nodemailer/Resend + PDF bills
-│           │   └── realtime/     # Socket.IO gateway, rooms, emitters
-│           └── common/       # decorators, filters, pipes, throttles
+│           │   ├── analytics/    # DoD/MoM/YoY, exports (formula-escaped)
+│           │   ├── audit/        # hash-chained audit interceptor + verifier
+│           │   ├── uploads/      # magic-byte check, re-encode, ClamAV, quarantine
+│           │   ├── mail/         # Nodemailer/Resend + PDF bills (header-safe)
+│           │   ├── realtime/     # Socket.IO gateway, room authz, emitters
+│           │   └── security/     # CSP/headers, CSRF, log scrubber, MFA guards
+│           └── common/       # decorators, filters, pipes, throttles, zod schemas
 ├── packages/shared/          # TS types, socket event names/payloads, zod schemas, i18n keys
-├── docs/                     # architecture, ERD, API spec, deployment, QR/WiFi guides
+├── docs/                     # architecture, ERD, security, checklist, deployment, decisions
 └── docker-compose.yml
 ```
 
@@ -129,14 +132,29 @@ flowchart TB
 ### Why the token alone is not enough
 A printed token is static and photographable, so possession of the QR proves nothing about presence. The token therefore only unlocks **browsing**: menu, games spectator view, restaurant info. Ordering, waiter calls, bill requests and payments all require an **activated session**, and activation requires a second factor that a photo doesn't carry.
 
-### Table activation (PIN on the card)
-- Each table card prints the QR **and** a 4-digit activation PIN (e.g. `Table 7 · PIN 4921`). `tables.pin_hash` holds an argon2id hash; the plaintext exists only on the printed card and in the one-time response when an admin generates or rotates it.
-- Flow: `POST /sessions/activate { pin }` with the token cookie/param → rate-limited, constant-time hash compare → on success create `table_session(origin=GUEST_PIN)`, set `tables.status = OCCUPIED`, reset `pin_fail_count`.
-- **Brute-force guard:** 4 digits is only 10,000 combinations, so `pin_fail_count` increments per table and `pin_locked_until` locks activation for `pin_lock_minutes` after `pin_max_attempts`. Locks are surfaced to the waiter console ("Table 7 locked — verify guest"). The waiter/cashier can clear the lock.
-- **Fallback:** if a guest can't read the PIN, a waiter can activate the session from their console (`origin=STAFF_OPEN`), controlled by `allow_staff_open_table`.
-- Admin can disable PINs entirely (`require_table_pin = false`) for venues that prefer staff-opened tables; the session model is identical either way.
-- Rotating the PIN invalidates the old card; rotation is audited. Table status resets the PIN only on regeneration, not on session close, so a card stays valid all day.
-- A network-IP allowlist was considered and rejected: it breaks for guests on mobile data and for venues behind shared NAT.
+### Table activation — staff-open by default, per-seating PIN as fallback
+An earlier draft printed a 4-digit PIN **on the same card as the QR**, which made the card self-defeating: one photo captured both secrets, and a PIN that never changed was valid indefinitely. Both faults are fixed.
+
+**Default path — staff opens the table.** When a party is seated, the waiter or cashier taps **Open table** in the console. That creates the `table_session` with `origin = STAFF_OPEN` and returns the guest-facing session URL (encoded in a short link/QR the guest can scan from the staff tab if needed). Nothing is printed, nothing is reused, and a photo of the wall card grants browsing only.
+
+**Fallback path — per-seating PIN.** If staff are busy, the console can issue a code for that seating:
+- **6 digits**, generated with `crypto.randomInt` from a 1,000,000 space, stored as an **argon2id** hash in `table_sessions.activation_pin_hash`.
+- **Single-use** (`activation_pin_used_at`), **15-minute TTL** (`activation_pin_expires_at`, `pin_ttl_minutes`), bound to the seating — not to the table and not to the card.
+- Shown **only on the waiter/cashier console** (`activation_pin_issued_by_id` records who issued it); given verbally or written on a slip. It is never part of the printed QR card, and regenerating a seating's PIN invalidates the previous one.
+- Flow: `POST /sessions/activate { pin }` with the table token → constant-time verify against the *current* seating's PIN → success sets `activated_at`, `activation_pin_used_at`, `origin = GUEST_PIN`, table `OCCUPIED`.
+- Because the code is per-seating and short-lived, a photographed card is worthless and a PIN overheard at one seating cannot be replayed at the next.
+
+**Lockout that can't be weaponised (ADR D-08).** Three counters, three different jobs:
+| Counter | Scope | Purpose |
+|---|---|---|
+| `activation_attempts (table_id, created_at)` | per table | history & waiter visibility |
+| `activation_attempts (ip_hash, created_at)` | per IP (HMAC, not raw) | blocks one attacker without touching other guests |
+| `dining_tables.activation_fail_count` / `activation_locked_until` | per table | **only raised by an IP already associated with that table** (same IP that earlier activated it, or the venue network), capped at `activation_table_lock_minutes` (default 5) |
+
+A remote attacker spraying codes from elsewhere hits the per-IP ceiling (`activation_max_attempts_per_ip`, default 10/hour) and backoff, and **cannot** drive the table into a locked state — so the guests physically at table 7 never get locked out by someone at home. Exponential backoff (`activation_backoff_base_seconds`, doubling per failure, capped at 60 s) is applied before the comparison and returned as `Retry-After`; there is no CAPTCHA, since a proof-of-work challenge on a 1-in-10⁶ guess adds no security over the attempt ceiling and hurts a hungry guest on 3G.
+- **Waiter console action:** one tap — **Clear lock / re-issue PIN** — resets the table counters, drops the table lock and mints a fresh seating PIN. Audited (`auth.pin_reissued`, `auth.lock_cleared`) with actor and table.
+- Every attempt writes an `ActivationAttempt` row (`SUCCESS`, `WRONG_PIN`, `EXPIRED_PIN`, `ALREADY_USED`, `LOCKED`, `RATE_LIMITED`) so spikes raise the alert in `docs/security.md` §13.
+- Network-IP allowlisting remains rejected as an *activation* gate (mobile data, shared NAT) — it is used only as an optional **admin console** allowlist.
 
 ### Guest session
 1. `GET /t/{token}` validates the token (exists, active, not revoked) and renders the menu in **unactivated** mode.
@@ -189,6 +207,11 @@ A printed token is static and photographable, so possession of the QR proves not
 
 Client → server events are limited and validated: `game.move`, `game.join`, `game.leave`, `presence.ping`. All ordering/payment mutations go through REST (auditable, idempotent); sockets only carry server-authored facts.
 
+### Socket security
+- **Authenticate on connect:** staff sockets present the access token (verified, algorithm pinned); guest sockets present the signed session cookie or `?st=` token. Unauthenticated sockets may receive nothing but `menu.availability_changed`.
+- **Authorize every room join server-side:** a guest may join only `session:{their sessionId}`, `table:{their tableId}` and `game:{roomId}` where they are a player; staff joins are gated by role. A join request with a foreign id is rejected and counted (`socket.join_denied`).
+- **Hardening:** strict origin check, `maxHttpBufferSize` capped (encrypted/per-message size limits), per-socket event rate limits (moves, reactions), every inbound payload schema-validated with zod, abuse → disconnect + temporary ban. No client-supplied state is trusted in games; the server validates turn order, legality and win conditions.
+
 ### Consistency rules
 - Emit **after** the DB transaction commits (outbox-style: services return events, gateway flushes post-commit).
 - Every payload includes `version`/`updatedAt`; clients treat socket events as hints and re-fetch on mismatch or reconnect.
@@ -228,6 +251,8 @@ estimated_ready_at = placed_at + order.eta
 ### Bill build
 `subtotal = Σ(item unit price × qty + add-ons)` across all non-cancelled rounds. `vat = subtotal × settings.vat_percent`, `service_charge = subtotal × settings.service_charge_percent`, `total = subtotal + vat + service_charge − discount`. Rates are **snapshotted on the bill** so later settings changes don't rewrite open bills.
 
+**Client-supplied money is ignored.** `POST /payments/initiate` accepts an amount only so the client can display it; the value that is charged is always recomputed from `order_items` inside the transaction. If the request amount differs from the server total, the request is rejected with `AMOUNT_MISMATCH` and logged as an anomaly — no partial charge, no "fix it later". The same rule applies to tips, discounts and split shares: all derived server-side.
+
 ### Split bill
 - **Equal:** N shares → N `Payment` rows with `split_type=EQUAL`, `split_share_index/count`.
 - **By items:** `payment_items` allocates order items (or quantities) to a payment; the UI prevents allocating more than remains unpaid.
@@ -247,6 +272,13 @@ bKash, Nagad and Rocket each require a **separate merchant agreement** with the 
 2. Customer pays on the aggregator page (we never see card or wallet credentials).
 3. Aggregator redirects back **and** calls the IPN/webhook. We verify the signed hash, re-query the aggregator's validation API (`validationApi` / transaction status) rather than trusting the callback, and match `gateway_transaction_id` + amount + currency + bill.
 4. Transition is idempotent: `UPDATE ... WHERE status <> 'SUCCESS'`; duplicate webhooks are no-ops. Success → `payment.updated` to session/cashier rooms, bill recompute, e-bill email. A late success for an already-expired `INITIATED` row is still honoured (money is money) and reconciles the bill.
+
+### Concurrency and reconciliation
+- **Row locks:** every bill mutation runs in a transaction that takes `SELECT … FOR UPDATE` on the `bills` row (and on `payments` rows it touches), with `SERIALIZABLE` retry for the split-allocation path. Two waiters confirming cash for the same bill, or a webhook racing a cashier, cannot both succeed: the second sees the already-paid state and returns the final result idempotently.
+- **Replay store:** `processed_webhook_events` has a unique `(provider, external_event_id)`; the insert happens before any state change, so a replayed (even re-signed) IPN is a no-op.
+- **Nightly reconciliation:** at 02:00 a job pulls the aggregator's settlement report per business date, writes a `reconciliation_runs` row with expected vs settled totals, mismatch count and detail JSON, and alerts on any difference. `MATCHED` is recorded too — silence only means something if a clean run is also visible.
+- **Refunds/voids/discounts:** admin-only, reason required, MFA step-up, and a second approver above `dual_control_refund_threshold` / for large discounts (`refunds`, `bills.discount_approved_by_id`, `bills.discount_second_approver_id`). Every state change writes a hash-chained audit entry.
+- **Fraud limits:** `max_payment_attempts_per_session` caps retries, velocity is checked per card-less method and per IP, and repeated `AMOUNT_MISMATCH`/failed attempts raise an alert rather than silently retrying.
 
 ### Cash — timeout, cancel and retry rules
 `POST /payments/cash` → `Payment(PENDING, CASH, expires_at = now + cash_timeout_minutes)` + realtime alert to `waiters` and `cashier` with table number and amount.
@@ -269,31 +301,45 @@ A `MockAdapter` simulates the redirect, signed callback and validation query wit
 
 ## 9. Security and non-functional
 
-- **Validation:** `class-validator` DTOs on every REST input; zod schemas shared with the web app; Prisma parameterized queries.
-- **Table activation:** argon2id PIN hash, constant-time compare, per-table attempt counter + lockout, locks visible to staff and clearable only by a staff role. Browsing is public; only activation unlocks mutations.
-- **CSRF:** double-submit token on all cookie-authenticated mutations (staff and guest); `SameSite=Strict` for staff cookies, `Lax` for guest; constant-time compare; token bound to the refresh family. Bearer `?st=` requests are exempt because they never ride cookies, and cross-origin `Origin`/`Referer` checks run on every unsafe method.
-- **Session-token hygiene:** the URL session token is 256-bit, stored hashed, expires independently of the cookie, is cleared on session close, and is never written to logs, analytics, or `Referer`-leaking third-party requests (`Referrer-Policy: same-origin`). URLs carrying `st` are excluded from link previews (`X-Robots-Tag: noindex`).
-- **Rate limits:** global IP throttle + per-session limits (waiter calls: 1 per 60 s per reason, max 3 open; orders: 10 rounds/session/hour; activation: 5 PIN attempts then lock; cash taps: 3 / 10 min; game reactions: 1/2 s).
-- **Webhooks:** signature verification, timestamp tolerance, idempotency keys, raw-body capture, server-side re-validation with the aggregator; no card or wallet credentials stored or logged.
-- **Headers/CORS:** Helmet, strict CORS to the web origin, HTTPS-only cookies in production, `Referrer-Policy: same-origin`, `X-Robots-Tag: noindex` on guest routes.
-- **Audit:** interceptor logs menu/price/availability changes, settings, payment transitions, table token **and PIN** regeneration, PIN lockouts cleared, ETA overrides — with actor, entity, before/after JSON, IP.
-- **Offline/PWA:** app-shell precache, stale-while-revalidate menu, cart persisted in `localStorage` keyed by table session (survives the cookie-jar switch); mutations are blocked with a clear "you're offline" state (no fake queued orders). Target <2 s on 4G via route-level code splitting and image optimization.
+Full threat model, per-threat controls and the OWASP Top 10 / ASVS L2 mapping live in **[security.md](security.md)**; the pre-launch gates live in **[security-checklist.md](security-checklist.md)**; infrastructure and venue-network hardening in **[deployment.md](deployment.md)**. Summary of what this architecture relies on:
+
+| Layer | Control (detail in security.md) |
+|---|---|
+| Input | zod/`class-validator` with `forbidNonWhitelisted` on every DTO; UUID/range/length checks; Prisma parameterized queries only (`$queryRawUnsafe`/`$executeRawUnsafe` banned by ESLint); no `exec`/`eval`/dynamic `require` |
+| Output | Nonce-based CSP without `unsafe-inline`, Trusted Types, `nosniff`, `frame-ancestors 'none'`, `Referrer-Policy: same-origin`; user text rendered as text, never `dangerouslySetInnerHTML` |
+| Access | Deny-by-default RBAC guard + policy layer; every guest query scoped by server-side `session_id`+`table_id`; CI authorization matrix fails on any unguarded route; optional Postgres RLS as layer 2 |
+| Identity | argon2id (tuned), 12-char minimum, breached-password check; TOTP MFA mandatory for ADMIN/CASHIER + step-up on price/refund/user/PIN changes; pinned-algorithm JWT (10 min) + rotating refresh with reuse detection; `__Host-` cookies; per-account + per-IP throttling |
+| Money | Hosted checkout only (SAQ A); amounts always recomputed server-side and compared to the gateway's; webhook signature + re-query + event-id replay store; row locks/serializable bill transactions; idempotency keys; nightly reconciliation; MFA + dual control on refunds/discounts |
+| Files | Magic-byte allowlist, size cap, server-side re-encode, random names, no SVG, ClamAV quarantine, served from object storage on a separate cookieless host |
+| Realtime | Auth on connect, server-side room authorization, origin check, payload caps, per-event rate limits, schema-validated events, server-authoritative game state |
+| Audit | Hash-chained append-only `audit_logs` (actor, before/after, request id) for money, menu, user and settings changes; tamper evidence via chain verification |
+| Privacy | Minimal collection (email only for e-bill), configurable retention (`session_retention_days`, `bill_email_retention_days`), anonymisation job, export/delete on request |
+
+- **Offline/PWA:** app-shell precache, stale-while-revalidate menu, cart persisted in `localStorage` keyed by table session (survives the cookie-jar switch); mutations are blocked with a clear "you're offline" state (no fake queued orders). Target <2 s on 4G via route-level code splitting and image optimization. Ordering and payment keep working if games/analytics are down (see §13).
 - **Accessibility:** semantic landmarks, focus management, `aria-live` for order/call status, 44 px touch targets, AA contrast, full keyboard support on staff screens.
 
-## 10. Deployment topology
+## 10. Availability, degradation and observability
+
+- **Rate limits, three tiers:** edge (WAF/CDN), API (per IP / per session / per account), and per feature — orders 10 rounds/hour/session, waiter calls 1/60 s per reason and 3 open, payments `max_payment_attempts_per_session` (5), activation 10/hour/IP + backoff, reviews 1 per item per session, game rooms 3 concurrent per table.
+- **Hard caps:** request body limits (1 MB JSON, 5 MB image), 10 s upstream timeouts, pagination capped at 100 rows, analytics queries bounded by date range and cost limits (no unbounded aggregates).
+- **Graceful degradation:** games and analytics are isolated modules — if the games gateway or the reporting queries fail, ordering, kitchen, payment and review paths keep serving. Menu reads come from a cached snapshot so a DB hiccup doesn't take down browsing.
+- **Observability:** structured JSON logs with `request_id` propagated to the client error page; metrics for order latency, payment success rate, webhook failures, activation failures; alerts listed in security.md §13.
+
+## 11. Deployment topology
 
 - **Docker:** `web` (Next.js standalone), `api` (NestJS), `postgres:16`. Optional `redis` profile for scale-out.
 - **Render/Railway:** managed Postgres + two services; `render.yaml`/Railway config included. Webhook URLs must be publicly reachable.
 - **VPS:** `docker compose up -d` behind Nginx/Caddy with Let's Encrypt.
 - Migrations run as a release step (`prisma migrate deploy`); seed is opt-in (`SEED=true`).
 
-## 11. Testing strategy (detail in test plan)
+## 12. Testing strategy (detail in test plan)
 
 - **API unit/integration:** Jest + Supertest against a disposable Postgres (order state machine, ETA, bill math, split allocation, webhook idempotency/signature, RBAC matrix, rate limits).
 - **Web:** React Testing Library for cart/tracker/i18n; Playwright e2e for the critical path: scan → order → KDS accept/cook/ready → request bill → mock pay → review → admin moderation.
-- **Realtime:** socket.io-client integration tests asserting room fan-out for orders, calls and games.
+- **Realtime:** socket.io-client integration tests asserting room fan-out for orders, calls and games, plus **negative** cases — a guest socket cannot join another table's session room, and a WAITER socket cannot join `cashier`.
+- **Security suites (blocking CI):** authorization matrix (role × endpoint × ownership, fails if a route has no policy), IDOR probes on every id-bearing route, SQLi/XSS payload corpus, CSRF forgery, activation lockout-not-wearable regression (D-08), webhook forgery/replay/amount-tamper, concurrent double-pay race, EICAR upload quarantine, log-scrub (no POW/token/PIN in logs). Details in [security.md](security.md) §14.
 
-## 12. Proposed build order (approval gates)
+## 13. Proposed build order (approval gates)
 
 1. ✅ Architecture + ERD + Prisma schema (this document)
 2. Backend foundation: monorepo scaffold, config, Prisma, auth/RBAC, users, settings, audit

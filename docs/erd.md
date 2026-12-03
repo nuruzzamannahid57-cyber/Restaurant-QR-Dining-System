@@ -14,21 +14,33 @@ erDiagram
     dining_tables ||--o{ orders : "receives"
     dining_tables ||--o{ waiter_calls : "raises"
     dining_tables ||--o{ bills : "billed via"
+    dining_tables ||--o{ activation_attempts : "logged"
+    table_sessions ||--o{ activation_attempts : "logged"
+    users ||--o{ mfa_recovery_codes : "holds"
 
     users {
         uuid id PK
         string email UK
-        string password_hash
+        string password_hash "argon2id"
         string name
         enum role "ADMIN|CASHIER|WAITER|KITCHEN"
         boolean is_active
+        boolean mfa_required
+        boolean mfa_enabled
+        string mfa_secret_encrypted "AES-GCM envelope"
+        int failed_login_count
+        datetime locked_until
+        datetime password_changed_at
     }
     refresh_tokens {
         uuid id PK
         uuid user_id FK
         string token_hash UK
+        string family_id "rotation family"
         datetime expires_at
         datetime revoked_at
+        datetime last_used_at
+        string device_label
     }
     dining_tables {
         uuid id PK
@@ -37,10 +49,8 @@ erDiagram
         string token UK "128-bit random, /t/{token} (browsing only)"
         datetime token_issued_at
         datetime token_revoked_at
-        string pin_hash "argon2id, 4-digit card PIN"
-        datetime pin_rotated_at
-        int pin_fail_count
-        datetime pin_locked_until
+        int activation_fail_count "raised only by table-associated IPs"
+        datetime activation_locked_until
         enum status "FREE|OCCUPIED|BOOKED|BILL_REQUESTED|PAYING"
         boolean is_active
     }
@@ -48,13 +58,20 @@ erDiagram
         uuid id PK
         uuid table_id FK
         enum status "ACTIVE|CLOSED|EXPIRED"
-        enum origin "GUEST_PIN|STAFF_OPEN"
+        enum origin "STAFF_OPEN|GUEST_PIN"
         datetime started_at
         datetime last_seen_at
         datetime expires_at
         datetime closed_at
         string client_token_hash UK "URL fallback bearer, hashed"
         datetime client_token_expires_at
+        string activation_pin_hash "argon2id, 6-digit per-seating"
+        datetime activation_pin_expires_at
+        datetime activation_pin_used_at
+        uuid activation_pin_issued_by_id FK
+        datetime activated_at
+        uuid activated_by_id FK
+        string activation_ip_hash
     }
     bookings {
         uuid id PK
@@ -67,6 +84,22 @@ erDiagram
         enum status "BOOKED|SEATED|CANCELLED|COMPLETED|NO_SHOW"
         datetime auto_release_at
     }
+    activation_attempts {
+        uuid id PK
+        uuid table_id FK
+        uuid session_id FK
+        string ip_hash "HMAC, never raw"
+        string device_hash
+        enum outcome "SUCCESS|WRONG_PIN|EXPIRED_PIN|ALREADY_USED|LOCKED|RATE_LIMITED"
+        int backoff_seconds
+        datetime created_at
+    }
+    mfa_recovery_codes {
+        uuid id PK
+        uuid user_id FK
+        string code_hash "argon2id"
+        datetime used_at
+    }
     restaurant_settings {
         int id PK "singleton = 1"
         string name_en
@@ -76,21 +109,34 @@ erDiagram
         string wifi_ssid
         string wifi_password
         boolean games_enabled
-        boolean require_table_pin
-        int pin_max_attempts
-        int pin_lock_minutes
+        boolean allow_staff_open_table
+        boolean allow_guest_pin_activation
+        int pin_ttl_minutes
+        int activation_max_attempts_per_ip
+        int activation_table_lock_minutes
         int cash_timeout_minutes
+        decimal large_cash_mfa_threshold
+        decimal dual_control_refund_threshold
+        int max_payment_attempts_per_session
+        string[] admin_ip_allowlist
+        int session_retention_days
         json station_capacity "per-station cook slots"
         int session_ttl_minutes
         int booking_auto_release_minutes
     }
     audit_logs {
         uuid id PK
+        bigint seq UK "monotonic"
         uuid user_id FK
+        string actor_type "STAFF|GUEST|SYSTEM"
         string action
         string entity
         string entity_id
-        json metadata
+        json before
+        json after
+        string request_id
+        string prev_hash
+        string hash "chain: H(prev_hash+row)"
         datetime created_at
     }
     daily_counters {
@@ -269,6 +315,10 @@ erDiagram
         datetime expires_at "cash TTL + abandoned online"
         datetime cancelled_at
         string cancel_reason
+        boolean step_up_verified
+        int attempt_number
+        decimal gateway_amount "asserted by gateway"
+        boolean amount_matches
     }
     payment_items {
         uuid id PK
@@ -296,7 +346,9 @@ erDiagram
         int rating "1..5"
         string comment
         boolean is_anonymous
-        enum status "PUBLISHED|HIDDEN|PENDING"
+        enum status "PENDING|PUBLISHED|HIDDEN"
+        string moderation_reason
+        datetime anonymized_at
         uuid moderated_by_id FK
     }
 ```
@@ -365,6 +417,63 @@ erDiagram
     }
 ```
 
+## 5. Security and operations
+
+```mermaid
+erDiagram
+    payments ||--o{ refunds : "reversed by"
+    bills ||--o{ refunds : "reversed on"
+    users ||--o{ refunds : "requests/approves"
+    users ||--o{ mfa_recovery_codes : "holds"
+    users ||--o{ uploads : "uploads"
+    payments ||--o{ processed_webhook_events : "confirmed by"
+    dining_tables ||--o{ activation_attempts : "logged"
+    table_sessions ||--o{ activation_attempts : "logged"
+
+    refunds {
+        uuid id PK
+        uuid payment_id FK
+        uuid bill_id FK
+        decimal amount
+        string reason "mandatory"
+        enum status "REQUESTED|APPROVED|REJECTED|PROCESSED"
+        uuid requested_by_id FK
+        uuid approved_by_id FK
+        uuid second_approver_id FK "dual control"
+        boolean mfa_verified
+        datetime processed_at
+    }
+    processed_webhook_events {
+        uuid id PK
+        enum provider "SSLCOMMERZ|AAMARPAY|MOCK"
+        string external_event_id UK "replay guard"
+        uuid payment_id FK
+        string payload_hash
+        datetime received_at
+    }
+    reconciliation_runs {
+        uuid id PK
+        date business_date UK
+        enum provider UK
+        decimal expected_amount
+        decimal settled_amount
+        int mismatch_count
+        enum status "RUNNING|MATCHED|MISMATCH|FAILED"
+        json details
+    }
+    uploads {
+        uuid id PK
+        enum purpose "MENU_ITEM|CATEGORY|RESTAURANT_LOGO"
+        enum status "PENDING|SCANNING|CLEAN|QUARANTINED|REJECTED"
+        string storage_key UK
+        string detected_type "magic bytes"
+        int size_bytes
+        string sha256
+        string scan_result
+        uuid uploaded_by_id FK
+    }
+```
+
 ## Notes
 
 - **Snapshots:** `order_items` and `order_item_add_ons` copy name/price at order time so menu edits never rewrite history. Bills snapshot VAT/service rates.
@@ -373,4 +482,7 @@ erDiagram
 - **Indexes:** order queue `(status, placed_at)`, floor `(status)`, waiter calls `(status, created_at)` and `(session_id, created_at)` for rate limiting, bookings `(status, auto_release_at)` for the auto-release job, reviews `(menu_item_id, status)` for live menu ratings, `payments (status, expires_at)` for the cash/online expiry sweeper, `table_sessions (client_token_expires_at)` for token cleanup, `table_sessions (status, expires_at)` for session expiry.
 - **Activation state lives on `dining_tables`** (`pin_hash`, `pin_fail_count`, `pin_locked_until`) rather than on the session, because the lockout must survive a guest clearing cookies or opening a fresh browser — it is a per-card counter, not a per-session one.
 - **`client_token_hash` is cleared on session close**, so a shared or leaked URL stops working the moment the table is settled.
+- **Security tables (round 2):** `activation_attempts` (per-IP + per-table lockout history, hashed IPs), `mfa_recovery_codes`, `processed_webhook_events` (unique `(provider, external_event_id)` — replay store), `refunds` (dual control), `reconciliation_runs` (nightly settlement compare), `uploads` (magic-byte + ClamAV lifecycle). See `docs/security.md`.
+- **Hash-chained audit:** `audit_logs.seq` is a monotonic `BigInt`, `hash` covers the row plus `prev_hash`, and the app role has no `UPDATE`/`DELETE` grant on the table. Chain verification is a job and an admin endpoint.
+- **PIN state moved off the table:** activation codes live on `table_sessions` (`activation_pin_hash`, TTL, single-use, issuer) because they belong to one seating; `dining_tables` keeps only short-lived, IP-scoped lockout counters.
 - **Cascade policy:** session/order children cascade on delete in dev only; production uses soft deletes and `RESTRICT` on anything referenced by payments.

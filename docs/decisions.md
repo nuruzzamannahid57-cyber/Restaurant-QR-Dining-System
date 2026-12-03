@@ -2,18 +2,11 @@
 
 Short ADR log. Each entry: the concern, the decision, and where it lives in the schema/docs.
 
-## D-01 — Table activation requires a PIN, not just the QR
+## D-01 — ~~Table activation PIN printed on the card~~ → superseded by D-07
 
-**Concern:** the QR token is static and printed, so a photo of a table card lets someone order from home.
-
-**Decision:** the QR only unlocks **browsing**. Ordering, waiter calls, bill requests and payments require an activated session, and activation needs the **4-digit PIN printed on the same card**.
-
-- `dining_tables.pin_hash` (argon2id) + `pin_rotated_at`; plaintext exists only on the card and in the admin's one-time generate/rotate response.
-- `pin_fail_count` / `pin_locked_until` give a per-card lockout (`pin_max_attempts`, default 5; `pin_lock_minutes`, default 10). Because the counter lives on the table, not the session, clearing cookies doesn't reset it. Locks raise `table.pin_locked` to the waiter console.
-- Fallbacks: staff can open the table (`session.origin = STAFF_OPEN`, gated by `allow_staff_open_table`), and an admin can switch PINs off entirely (`require_table_pin = false`).
-- Rejected: an IP allowlist (breaks on mobile data and shared NAT). Not rejected forever — a restaurant-network CIDR check could be added as a *third* activation path without schema change.
-
-**Where:** `docs/architecture.md` §4, `apps/api/prisma/schema.prisma` (`DiningTable`, `SessionOrigin`).
+**Original concern (round 1):** the QR token is static and printed, so a photo of a table card lets someone order from home.
+**Original decision:** a 4-digit PIN printed on the same card, valid until rotated.
+**Superseded in round 2** — a PIN on the same card as the QR is one photograph away from both secrets, and a PIN that never changes is valid indefinitely. See **D-07** (staff-open default, per-seating code) and **D-08** (lockout that can't be weaponised). Kept here so the history is explicit.
 
 ## D-02 — Session reachable from the URL, cart survives the cookie jar
 
@@ -72,6 +65,180 @@ Displayed with a range, not false precision. Out of scope for v1: per-cook routi
 
 **Where:** `docs/architecture.md` §6, `MenuItem.station`, `RestaurantSettings.stationCapacity/prepWindowDays`.
 
-## Open item — review point 7
+## D-07 — Activation: staff-open by default, per-seating PIN never printed
 
-The seventh point was cut off in the review message (it ended at "7."). Waiting on that text before treating this round as closed.
+**Concern:** the round-1 design printed a 4-digit PIN on the card **beside the QR**. One photo captured both secrets, and "valid all day" meant a code overheard at lunch worked at dinner. The card was self-defeating.
+
+**Decision:**
+- **Default path is staff-open.** A waiter or cashier taps *Open table* when the party is seated → `table_session(origin = STAFF_OPEN)`. Nothing is printed, nothing is reused.
+- **Fallback path is a per-seating code:** **6 digits**, `crypto.randomInt`, **argon2id** hash in `table_sessions.activation_pin_hash`, **single-use** (`activation_pin_used_at`), **15-minute TTL** (`activation_pin_expires_at`, `pin_ttl_minutes`), bound to that seating only.
+- The code is displayed **only on the waiter/cashier console**, issued by a named staff member (`activation_pin_issued_by_id`), given verbally or on a slip. It is **never** printed on the card and **never** logged.
+- `allow_guest_pin_activation` lets an operator turn the fallback off entirely; `allow_staff_open_table` stays on for both modes.
+- Removed all "card stays valid all day" language from the architecture docs; the card now carries only the QR + full domain + restaurant name.
+
+**Where:** `docs/architecture.md` §4, `TableSession.activationPin*`, `RestaurantSettings.pinTtlMinutes/allowGuestPinActivation`, ERD §4.
+
+## D-08 — Lockout that cannot be used to deny service to the guests at the table
+
+**Concern:** a per-table lockout is a remote DoS primitive — an attacker at home sprays wrong PINs at table 7 and locks the real guests out of ordering.
+
+**Decision:** counters at three scopes with different authority.
+- **Per IP** (`activation_attempts.ip_hash`, HMAC not raw): `activation_max_attempts_per_ip` (10/hour) + **exponential backoff** (`activation_backoff_base_seconds` doubling to 60 s, returned as `Retry-After`). This is where an attacker is actually stopped.
+- **Per table** (`dining_tables.activation_fail_count` / `activation_locked_until`): raised **only by attempts from an IP already associated with that table** (the IP that activated it earlier, or the venue network), capped at `activation_table_lock_minutes` (5). A foreign IP can therefore never lock a table.
+- **Per attempt record** (`activation_attempts`): full history with outcome (`SUCCESS`, `WRONG_PIN`, `EXPIRED_PIN`, `ALREADY_USED`, `LOCKED`, `RATE_LIMITED`) for alerts and forensics.
+- **One-tap staff recovery:** waiter/cashier console action *Clear lock / re-issue PIN* resets table counters and mints a fresh seating code, audited (`auth.lock_cleared`, `auth.pin_reissued`).
+- **No CAPTCHA.** A proof-of-work/CAPTCHA in front of a 1-in-10⁶ single-use code that expires in 15 minutes adds no meaningful protection over an attempt ceiling, and it degrades a seated guest on 3G. Backoff + per-IP caps + short TTL are the control; this deviation is recorded in security.md §6.
+
+**Where:** `DiningTable.activation*`, `ActivationAttempt`, `RestaurantSettings.activation*`, security.md §4.5 (D2), architecture.md §4.
+
+## D-09 — MFA: mandatory for ADMIN/CASHIER, step-up for sensitive actions
+
+**Concern:** a single stolen staff password gives full money-moving capability; 2FA that is "available" is 2FA that is off.
+
+**Decision:** TOTP (RFC 6238) enforced by role.
+- `mfaRequired` for `ADMIN` and `CASHIER`; login fails closed (no session) until enrolment completes; `mfaRecoveryCodes` (argon2id hashes, single use, regenerated on use-all).
+- TOTP seed stored **envelope-encrypted** (`mfa_secret_encrypted`, AES-GCM with a KMS-held key), never in plaintext, never logged.
+- **Step-up re-auth (MFA re-prompt)** for: price/menu changes, refunds/voids/discounts, user create/role change/deactivate, table token or PIN regeneration, settings changes, large cash confirmation (`large_cash_mfa_threshold`). Recorded as `step_up_verified` on the affected row (`payments.step_up_verified`, `refunds.mfa_verified`).
+- `WAITER`/`KITCHEN` are not forced into TOTP (shared shift devices, high friction) but every action is attributed and audited; the operator may enable `mfaRequired` for them per user.
+
+**Where:** `User.mfa*`, `MfaRecoveryCode`, `RestaurantSettings.largeCashMfaThreshold`, `security/mfa.guard.ts`, `security/step-up.guard.ts`.
+
+## D-10 — Password and token handling
+
+**Concern:** weak hashing, long-lived tokens, and refresh tokens that never die.
+
+**Decision:**
+- **argon2id** (m=64 MiB, t=3, p=1) for passwords, PINs and recovery codes; params stored alongside the hash so they can be raised without invalidating accounts.
+- **12-character minimum**, breach-list check (k-anonymity range query, no password leaves the server in clear), no composition rules, no rotation schedule (NIST-style).
+- **JWT**: algorithm **pinned** (`HS256` verify with explicit alg allowlist — never `none`, never algorithm taken from the header), **10-minute** access tokens carrying `sub`, `role`, `jti`; **rotating refresh** (7 days) with **reuse detection**: presenting a rotated token revokes the entire `familyId`.
+- **Revoke-all on password change** (`passwordChangedAt` compared to token `iat`), per-device revoke from the staff session list (`refresh_tokens.deviceLabel/lastUsedAt`).
+- Tokens/PINs/`?st=` are compared in constant time and stored only as hashes.
+
+**Where:** `User.password*`, `RefreshToken.familyId`, `auth/password.service.ts`, `auth/auth.tokens.ts`, security.md §5 A02/A07.
+
+## D-11 — Login throttling without user enumeration
+
+**Concern:** credential stuffing and timing-based account discovery.
+
+**Decision:** per-account and per-IP counters with exponential backoff; `users.failed_login_count` + `locked_until` for the account lock (short, self-clearing, staff-clearable); **generic** error (`INVALID_CREDENTIALS`) for both wrong password and unknown email, with the same code path cost (dummy hash verify for unknown users so timing is uniform); no "this email exists" on any endpoint (including password reset, which is admin-initiated only).
+
+**Where:** `auth/throttle.ts`, `User.failedLoginCount/lockedUntil`.
+
+## D-12 — Payment integrity: hosted checkout, server-side money, replay-proof webhooks, dual control
+
+**Concern:** amount tampering, double payment, forged/replayed callbacks, refund abuse, card-data exposure.
+
+**Decision:**
+- **Hosted checkout only** (SAQ A). We never render a card field; no PAN, CVV or wallet credential reaches our servers, logs or error reports. A log **scrubber** and a CI test fail the build if PAN-like data appears.
+- **Money is always computed server-side** from `order_items` + bill snapshot; a client-sent amount is compared and rejected with `AMOUNT_MISMATCH` (logged as an anomaly). `payments.gateway_amount/gateway_currency/amount_matches` record what the aggregator asserted.
+- **Webhook/IPN**: signature verification, timestamp tolerance, server-side **re-query** of the aggregator (never trust the callback body alone), match on transaction id + amount + currency + bill, raw-body capture, optional source-IP allowlist, and a **replay store** (`processed_webhook_events` unique on `(provider, external_event_id)`) inserted before any state change.
+- **Concurrency**: `SELECT … FOR UPDATE` on the bill, serializable retry for split allocation, idempotency keys on initiate/confirm/refund, `amount_paid >= total` as the only close condition. Double-pay is a failing test, not a hope.
+- **Reconciliation**: nightly `reconciliation_runs` (expected vs settled, mismatch count, detail JSON) with alerting.
+- **Cash**: staff confirmation only, audited (`confirmed_by_id`, `step_up_verified` above `largeCashMfaThreshold`), TTL expiry.
+- **Refunds/voids/discounts**: admin + MFA step-up + reason, **dual control** above `dualControlRefundThreshold` (`refunds.secondApproverId`, `bills.discountSecondApproverId`), full hash-chained audit.
+- **Fraud limits**: `maxPaymentAttemptsPerSession`, per-method/IP velocity, anomaly alerts on repeated mismatches/failures.
+
+**Where:** `Payment.gateway*`, `Refund`, `ProcessedWebhookEvent`, `ReconciliationRun`, `Bill.discount*`, `payments/*`, security.md §8.
+
+## D-13 — Uploads: magic bytes, re-encode, ClamAV, separate origin
+
+**Concern:** an image upload is the classic trojan/polyglot route into the admin UI and the guest browser.
+
+**Decision:** menu images only (no documents, no SVG).
+- Allow-list by **magic bytes** (JPEG/PNG/WebP), never by extension or `Content-Type`; `uploads.declaredType` vs `detectedType` recorded and mismatches rejected.
+- Size cap (5 MB), pixel-dimension cap, **re-encode with sharp** (strips EXIF, ICC oddities and embedded payloads), random storage key (no user-controlled path, no traversal).
+- **ClamAV scan** before availability; `uploads.status` moves `PENDING → SCANNING → CLEAN|QUARANTINED|REJECTED`; only `CLEAN` is ever served; quarantined bytes stay in a private bucket.
+- Served from **object storage on a separate cookieless host** with `Content-Disposition: inline; filename="…"` (safe), `X-Content-Type-Options: nosniff`, long cache + immutable, never from the app origin (so a compromised image can't touch app cookies).
+- Alt text is operator-supplied and rendered as text.
+
+**Where:** `Upload`, `UploadStatus`, `uploads/*`, security.md §4.2 (T-9).
+
+## D-14 — QR tampering (sticker swap)
+
+**Concern:** an attacker prints their own QR sticker over the table card and harvests payments or credentials.
+
+**Decision:** make the swap visible and the clone useless.
+- Card prints the **full short domain** in plain text (e.g. `qr.bhojondine.com/t/7fA2…`) plus the restaurant name — a guest can see a different domain on the sticker.
+- Guest page header renders **verified** restaurant name, logo and table number from the server before any payment step.
+- Payment only on our domain; redirects restricted to `allowed_payment_hosts`; **no client-supplied redirect URL is ever honoured** (open-redirect protection).
+- Tamper-evident/void stickers or lamination; daily QR inspection in the opening checklist.
+- `POST /admin/tables/:id/rotate-token` revokes every printed copy instantly; rotation is audited.
+- HSTS preload, `CAA` record, look-alike-domain watch, `security.txt` for reports.
+
+**Where:** `DiningTable.token/tokenRevokedAt`, `RestaurantSettings.verifiedDomain/allowedPaymentHosts`, deployment.md §8.
+
+## D-15 — Hash-chained, append-only audit log
+
+**Concern:** an insider who can edit the audit trail can hide fraud.
+
+**Decision:** every money/menu/user/settings change appends a row whose `hash = H(prev_hash ‖ seq ‖ actor ‖ action ‖ entity ‖ before ‖ after ‖ timestamp)`. `seq` is a monotonic `BigInt`; `prevHash` links to the previous row.
+- Appends only: the DB role has `INSERT` and `SELECT` on `audit_logs` — no `UPDATE`/`DELETE` grant (migration role can, as break-glass, but that itself is audited and alarmed).
+- A verifier (`GET /admin/audit/verify`) walks the chain and reports the first break.
+- Logs are shipped off-host to an append-only store (deployment.md §7), so deleting the local table is detectable.
+- Recorded fields: actor (`userId` + `actorType`), `action`, `entity`/`entityId`, `before`/`after`, `metadata`, `ip`, `userAgent`, `requestId`.
+- This is the non-repudiation backbone for R1–R4 in the threat model.
+
+**Where:** `AuditLog.seq/prevHash/hash/before/after/requestId`, `audit/audit.chain.ts`, `audit/audit.verify.ts`.
+
+## D-16 — Realtime authorization and abuse limits
+
+**Concern:** sockets are a second, easily-forgotten authorization surface; a client that can join any room can watch or forge other tables' state.
+
+**Decision:** authenticate on connect (staff access token or guest session cookie/`?st=`); authorize **every** room join server-side (guests only their own `session:`/`table:`/`game:` rooms, staff by role); strict origin check; `maxHttpBufferSize` cap; per-socket event budgets; zod-validate every inbound event; disconnect + temporary ban on abuse. Game state stays server-authoritative — clients send intents, never state.
+
+**Where:** `realtime/gateway.ts`, `realtime/room-authz.ts`, security.md §4.6 (E3) and §4.5 (D5).
+
+## D-17 — Privacy: minimise, retain, anonymise
+
+**Concern:** collecting guest data "just in case" creates liability with no product value.
+
+**Decision:** no guest accounts; email only when the guest requests an e-bill, with consent text and `bill_emails.consentAt`; optional name. Retention is configuration: `sessionRetentionDays` (90) and `billEmailRetentionDays` (365), enforced by a daily job that nulls emails/device fingerprints/review comments and stamps `reviews.anonymizedAt`. IPs are stored only as HMACs (`activation_attempts.ipHash`), analytics are aggregated, and export/delete-on-request is a documented admin flow. Local data-protection law applies with the venue as controller.
+
+**Where:** `BillEmail.consentAt`, `Review.anonymizedAt`, `RestaurantSettings.sessionRetentionDays/billEmailRetentionDays`, deployment.md §11.
+
+## D-18 — Validation, injection and output safety rules
+
+**Concern:** the cheapest way for an attacker in is an input the code trusts.
+
+**Decision:**
+- **Every** REST input validated by zod (shared package) / `class-validator` with `forbidNonWhitelisted`, type/format/length/range checks and UUID validation — unknown fields are rejected, which also kills mass assignment.
+- **Prisma only.** `$queryRawUnsafe` and `$executeRawUnsafe` are banned by an ESLint rule; the only raw SQL permitted is `$queryRaw` with tagged-template bound parameters, and each such use must be listed in security.md §16 with a justification.
+- No `exec`/`spawn`, no `eval`/`new Function`, no dynamic `require`, no string-built SQL/paths/filenames from user input.
+- **CSV/Excel**: cells starting with `= + - @` (or tab/CR) are prefixed with `'`.
+- **Email**: CR/LF stripped from every header field, addresses parsed and re-serialised.
+- **PDF**: user text escaped; no HTML→PDF with unsanitised input.
+- **XSS**: React text rendering only; no `dangerouslySetInnerHTML`; if rich text ever appears, DOMPurify with an allowlist. CSP with per-request nonce, no `unsafe-inline`, Trusted Types where the browser supports it; `nosniff`, `frame-ancestors 'none'`, `Referrer-Policy: same-origin`.
+
+**Where:** `common/validation/*`, `.eslintrc.cjs`, `security/headers.ts`, `analytics/export.service.ts`, `mail/transport.ts`.
+
+## D-19 — Deny-by-default authorization with a CI matrix
+
+**Concern:** "remember to add the guard" is how authorization bugs ship.
+
+**Decision:** a **global** guard denies everything unless a handler is explicitly annotated (`@Public`, `@Roles(...)`, `@GuestScope`). Guest queries are scoped by the server-held session (`session_id` + `table_id` from the cookie/`?st=`, never from a body/query id). Analytics, moderation and staff-rating views are admin-only. A generated **authorization matrix test** enumerates every route × role × ownership combination and **fails the build** if a route has no declared policy or a role accesses something it shouldn't. Postgres RLS is available as an optional second layer.
+
+**Where:** `common/guards/rbac.guard.ts`, `common/policy/*`, `common/scope.guard.ts`, `test/authz-matrix.spec.ts`, security.md §5 A01.
+
+## D-20 — Supply chain and build integrity
+
+**Concern:** a compromised dependency or Action is the most likely route to running someone else's code in production.
+
+**Decision:** committed lockfile; `npm ci` only; exact pins; `--ignore-scripts` unless a package is reviewed and allowlisted; `npm audit` + OSV-Scanner + Trivy + CodeQL/Semgrep + gitleaks in CI, blocking on high/critical; Dependabot with mandatory review; CycloneDX SBOM per release; provenance verification where published; a short, justified dependency list. Repo: signed commits, protected `main`, required review, 2FA on repo and cloud accounts, Actions pinned by commit SHA, least-privilege `GITHUB_TOKEN`.
+
+**Where:** `.github/workflows/*`, `Dockerfile`, `docs/security.md` §11, checklist §6.
+
+## D-21 — Infrastructure, secrets and backup posture
+
+**Concern:** the app is only as strong as the host, the credentials and the ability to recover.
+
+**Decision:** non-root read-only containers with all capabilities dropped; secrets in a platform secret store per environment, rotated on a documented schedule; two DB roles (DML-only app, DDL-only migration); append-only grant on `audit_logs`; DB private with TLS; encrypted, versioned, off-site backups with **RPO 15 min / RTO 2 h** and a monthly restore drill; TLS 1.2+, HSTS preload, CAA, WAF/CDN with bot protection; guest WiFi on an isolated VLAN with client isolation and no route to staff/POS/printers; staff devices in kiosk mode with auto-lock, updates and EDR.
+
+**Where:** `docs/deployment.md` §2–§8, checklist §7.
+
+## D-22 — Availability, degradation and abuse budgets
+
+**Concern:** a single feature being hammered (or broken) must not take down ordering and payment.
+
+**Decision:** three-tier rate limiting (edge WAF → API per IP/session/account → per feature), hard caps on body size/timeouts/pagination/analytics cost, per-feature budgets (orders, calls, payments, activation, reviews, games), review spam controls (one review per item per session, profanity filter, moderation queue with `Review.status` defaulting to `PENDING`), and module isolation so games/analytics failures leave ordering, kitchen, payment and reviews working.
+
+**Where:** `RestaurantSettings.maxPaymentAttemptsPerSession`, `Review.status/moderationReason`, architecture.md §10, security.md §4.5.
