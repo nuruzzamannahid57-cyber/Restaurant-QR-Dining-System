@@ -19,6 +19,7 @@ erDiagram
     users ||--o{ mfa_recovery_codes : "holds"
     dining_tables ||--o{ seating_requests : "asked for"
     users ||--o{ seating_requests : "approves"
+    seating_request_ip_stats ||--o{ seating_requests : "counted by"
 
     users {
         uuid id PK
@@ -102,6 +103,16 @@ erDiagram
         string code_hash "argon2id"
         datetime used_at
     }
+    seating_request_ip_stats {
+        uuid id PK
+        string ip_hash UK "HMAC, never raw"
+        int declined_count
+        int expired_count
+        int approved_count
+        datetime blocked_until
+        string block_reason
+        datetime last_seen_at
+    }
     seating_requests {
         uuid id PK
         uuid table_id FK
@@ -128,6 +139,8 @@ erDiagram
         int pin_ttl_minutes
         int seating_request_cooldown_seconds "1 per 2 min per table"
         int seating_request_ttl_minutes
+        int seating_request_ip_strike_limit
+        int seating_request_ip_block_minutes
         int activation_max_attempts_per_ip
         int activation_table_lock_minutes
         int cash_timeout_minutes
@@ -498,6 +511,7 @@ erDiagram
 - **Indexes:** order queue `(status, placed_at)`, floor `(status)`, waiter calls `(status, created_at)` and `(session_id, created_at)` for rate limiting, bookings `(status, auto_release_at)` for the auto-release job, reviews `(menu_item_id, status)` for live menu ratings, `payments (status, expires_at)` for the cash/online expiry sweeper, `table_sessions (client_token_expires_at)` for token cleanup, `table_sessions (status, expires_at)` for session expiry.
 - **Activation state lives on `dining_tables`** (`pin_hash`, `pin_fail_count`, `pin_locked_until`) rather than on the session, because the lockout must survive a guest clearing cookies or opening a fresh browser — it is a per-card counter, not a per-session one.
 - **`client_token_hash` is cleared on session close**, so a shared or leaked URL stops working the moment the table is settled.
+- **Seating IP standing (D-24):** `seating_request_ip_stats` holds one row per HMAC'd address with decline/expiry counts and `blocked_until`; `seating_requests.ip_hash` (indexed with `status` and `created_at`) is aggregated into it. The console reads the same row the enforcement uses, so displayed counts and blocks cannot drift. Approval clears `blocked_until`; counts persist for staff context and are reset by the override action.
 - **Seating requests (D-23):** `seating_requests` is pre-session by design (`session_id` is null until approval fills it), indexed on `(table_id, created_at)` for the 2-minute cooldown check and `(status, expires_at)` for the expiry sweep.
 - **Security tables (round 2):** `activation_attempts` (per-IP + per-table lockout history, hashed IPs), `mfa_recovery_codes`, `processed_webhook_events` (unique `(provider, external_event_id)` — replay store), `refunds` (dual control), `reconciliation_runs` (nightly settlement compare), `uploads` (magic-byte + ClamAV lifecycle). See `docs/security.md`.
 - **Hash-chained audit:** `audit_logs.seq` is a monotonic `BigInt`, `hash` covers the row plus `prev_hash`, and the app role has no `UPDATE`/`DELETE` grant on the table. Chain verification is a job and an admin endpoint.

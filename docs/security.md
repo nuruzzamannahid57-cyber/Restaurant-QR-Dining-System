@@ -123,7 +123,7 @@ Severity: **C**ritical / **H**igh / **M**edium. "Control" points at the enforcin
 | D6 | L7 DDoS | H | CDN/WAF in front, bot protection, per-IP edge limits (`deployment.md`) |
 | D7 | Kitchen DoS via a single huge order | M | Max items per order, rounds/hour cap, KDS is server-paced |
 | D8 | Games abuse (room spam) | L | 3 rooms/table, idle sweep, per-socket move limits |
-| D9 | Seating-request spam / fake "I'm seated" alerts | M | One request per 2 min per table, 10-min auto-expiry, per-IP cap, waiter console shows age + dismiss; approvals are staff-audited (D-23) |
+| D9 | Seating-request spam / fake "I'm seated" alerts | M | One request per 2 min per table, 10-min auto-expiry, **per-IP strike budget with a configurable block** (D-24), standing visible to staff, approvals staff-audited (D-23); blocks never affect other guests at the table |
 
 ### 4.6 Elevation of privilege
 

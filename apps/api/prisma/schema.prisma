@@ -353,6 +353,9 @@ model RestaurantSettings {
   // "I'm seated" requests: cooldown per table and auto-expiry (ADR D-23).
   seatingRequestCooldownSeconds Int  @default(120) @map("seating_request_cooldown_seconds")
   seatingRequestTtlMinutes   Int     @default(10) @map("seating_request_ttl_minutes")
+  // Abuse: N declined/expired requests from one IP → block it for M minutes (ADR D-24).
+  seatingRequestIpStrikeLimit Int    @default(3) @map("seating_request_ip_strike_limit")
+  seatingRequestIpBlockMinutes Int   @default(60) @map("seating_request_ip_block_minutes")
   activationMaxAttemptsPerIp Int     @default(10) @map("activation_max_attempts_per_ip")
   activationTableLockMinutes Int     @default(5) @map("activation_table_lock_minutes")
   activationBackoffBaseSeconds Int   @default(2) @map("activation_backoff_base_seconds")
@@ -533,10 +536,29 @@ model SeatingRequest {
   session    TableSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
   resolvedBy User?         @relation("SeatingRequestResolvedBy", fields: [resolvedById], references: [id], onDelete: SetNull)
 
-  // Cooldown + waiter-console queue lookups.
+  // Cooldown + waiter-console queue lookups, and per-IP strike counting.
   @@index([tableId, createdAt])
   @@index([status, expiresAt])
+  @@index([ipHash, status, createdAt])
   @@map("seating_requests")
+}
+
+// Per-IP standing for seating requests: strike counters shown to waiters and
+// the block applied once an IP burns through the configured budget (ADR D-24).
+model SeatingRequestIpStat {
+  id            String    @id @default(uuid()) @db.Uuid
+  ipHash        String    @unique @map("ip_hash") // HMAC, never raw
+  declinedCount Int       @default(0) @map("declined_count")
+  expiredCount  Int       @default(0) @map("expired_count")
+  approvedCount Int       @default(0) @map("approved_count")
+  blockedUntil  DateTime? @map("blocked_until")
+  blockReason   String?   @map("block_reason")
+  lastSeenAt    DateTime  @default(now()) @map("last_seen_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  @@index([blockedUntil])
+  @@map("seating_request_ip_stats")
 }
 
 // ───────────────────────────── Menu ─────────────────────────────

@@ -2,7 +2,7 @@
 
 A production-ready, mobile-first QR dining platform for a single restaurant: guests scan a table QR, browse a bilingual (English / বাংলা) menu, order in multiple rounds, track cooking live, call a waiter, play a table-vs-table game, split and pay the bill (bKash / Nagad / Rocket, card or bank via SSLCommerz or aamarPay, or cash), and leave a moderated review. Staff get a kitchen display, waiter console, cashier console and an admin back office.
 
-Currency: **BDT (৳)** · Languages: **English + বাংলা** · Status: **Step 1 (architecture, ERD, schema) — revision round 2 applied (security hardening), awaiting approval**
+Currency: **BDT (৳)** · Languages: **English + বাংলা** · Status: **Step 2 (REST + WebSocket API specification) — awaiting approval**
 
 ## Docs
 
@@ -13,8 +13,10 @@ Currency: **BDT (৳)** · Languages: **English + বাংলা** · Status: *
 | [docs/security.md](docs/security.md) | STRIDE threat model, per-threat controls, OWASP Top 10 + ASVS L2 mapping, data classification, residual risks |
 | [docs/security-checklist.md](docs/security-checklist.md) | Pre-launch and recurring security gates, go-live blockers, vulnerability SLA |
 | [docs/deployment.md](docs/deployment.md) | Container hardening, secrets, DB roles, RPO/RTO backups, TLS/WAF, **venue network (guest WiFi VLAN split)**, retention jobs |
-| [docs/decisions.md](docs/decisions.md) | ADR log D-01…D-23 — activation model, lockout, MFA, payment integrity, uploads, audit chain, supply chain, privacy, guest seating requests |
-| [apps/api/prisma/schema.prisma](apps/api/prisma/schema.prisma) | Prisma schema — 35 models, 26 enums, validated with the Prisma 6.19 schema validator |
+| [docs/openapi.yaml](docs/openapi.yaml) | OpenAPI 3.1 — every REST endpoint with role, validation, rate limit, idempotency, audit and emitted events; validates clean with Redocly |
+| [docs/websocket-events.md](docs/websocket-events.md) | Socket.IO contract — auth handshake, rooms and join rules, event catalog, payloads, limits, recovery |
+| [docs/decisions.md](docs/decisions.md) | ADR log D-01…D-24 — activation model, lockout, MFA, payment integrity, uploads, audit chain, supply chain, privacy, seating requests and their per-IP budget |
+| [apps/api/prisma/schema.prisma](apps/api/prisma/schema.prisma) | Prisma schema — 36 models, 26 enums, validated with the Prisma 6.19 schema validator |
 
 ## Stack
 
@@ -43,8 +45,8 @@ The design targets **OWASP ASVS Level 2** with a full OWASP Top 10 mapping ([sec
 
 ## Build order
 
-1. Architecture + ERD + Prisma schema + security design ← **current gate**
-2. REST + WebSocket API specification
+1. ✅ Architecture + ERD + Prisma schema + security design (approved)
+2. ✅ REST + WebSocket API specification ← **current gate**
 3. Backend foundation (monorepo, config, Prisma, auth/RBAC, users, settings, audit)
 4. Backend modules: tables/QR → menu → sessions/orders/ETA → waiter calls → billing/payments → reviews → games → analytics
 5. Customer PWA

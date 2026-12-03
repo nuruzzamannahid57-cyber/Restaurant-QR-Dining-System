@@ -248,7 +248,7 @@ Displayed with a range, not false precision. Out of scope for v1: per-cook routi
 **Concern:** staff-open activation is the default, but it depends on a waiter noticing a party sitting down. If nobody notices, the guest stares at a browsing-only page and has no way to ask for attention that isn't the louder (and more rate-limited) waiter-call channel. The opposite failure is equally real: a free-text or unthrottled "seat me" button becomes console spam.
 
 **Decision:** a distinct, low-friction request channel with staff as the approver.
-- **Guest side:** with no active session, the guest page offers **I'm seated** (`POST /sessions/seating-request`, optional party size). It creates a `seating_requests` row (`PENDING`) with `expires_at = now + seating_request_ttl_minutes` (10) and pushes `seating.requested` to the waiter/floor rooms.
+- **Guest side:** with no active session, the guest page offers **I'm seated** (`POST /t/{token}/seating-request`, optional party size). It creates a `seating_requests` row (`PENDING`) with `expires_at = now + seating_request_ttl_minutes` (10) and pushes `seating.requested` to the waiter/floor rooms.
 - **Staff side:** the waiter console lists **"Table N — ready to be seated"** oldest-first with request age (and party size when given). **Approve** is one tap → creates the `STAFF_OPEN` session, sets `APPROVED` + `resolved_by_id`/`resolved_at`, emits `seating.approved`. **Decline** sets `DECLINED`. Both are audited (`session.opened_from_request`).
 - **Rate limit:** **1 per 2 minutes per table** (`seating_request_cooldown_seconds`, 120). A repeat inside the window returns the existing pending request rather than creating a second one, so double-taps and two guests at one table can't flood the queue. Per-IP caps apply on top.
 - **Auto-expiry:** a sweep flips overdue `PENDING` rows to `EXPIRED` and emits `seating.expired`; nothing stale silently occupies the console, and the guest gets a clear "call a waiter" fallback.
@@ -257,3 +257,18 @@ Displayed with a range, not false precision. Out of scope for v1: per-cook routi
 - **Why not let the guest self-activate?** That would reopen exactly the gap A1 closed — a QR photo from home ordering food. Approval stays a human decision; the request only shortens the wait.
 
 **Where:** `SeatingRequest` + `SeatingRequestStatus`, `RestaurantSettings.seatingRequestCooldownSeconds/seatingRequestTtlMinutes`, `docs/architecture.md` §4 (activation) and §5 (event catalog), security.md §4.5 (D9), `seating/*` module (Step 2).
+
+## D-24 — Per-IP budget for seating requests, with staff-visible standing
+
+**Concern:** "I'm seated" is cheap to press and cheaper to script. The table cooldown (D-23) caps the rate but not persistence: one device can keep asking for an hour, filling the console with noise and training staff to ignore the queue — the worst outcome for the guests who genuinely need seating. Staff also can't tell a serial requester from a first-time guest, and punishing the table would hit innocent parties.
+
+**Decision:** count strikes **per IP**, never per table, and show the standing to staff.
+- Every request stores `seating_requests.ip_hash` — an HMAC of the address, never the raw IP. A per-IP standing row lives in `seating_request_ip_stats` (`declinedCount`, `expiredCount`, `approvedCount`, `blockedUntil`, `blockReason`, `lastSeenAt`).
+- **What counts:** `DECLINED` and `EXPIRED` add a strike. An **approval never penalises** and clears any active block — staff confirming a real party is the strongest possible signal.
+- **Threshold:** at `seatingRequestIpStrikeLimit` (default 3) the IP is blocked for `seatingRequestIpBlockMinutes` (default 60) and requests return **429 `SEATING_IP_BLOCKED`** with deliberately generic copy ("ask a member of staff directly") so an attacker learns nothing about the counters.
+- **Staff visibility:** the waiter console shows the requesting IP's standing beside each row — "3 declined · 4 expired" plus a fingerprint prefix (`a1b2c3d4`) — and greys out known serial requesters. The count comes from the same row that drives the block, so what staff see and what the system enforces can never disagree.
+- **Override:** a manager (CASHIER/ADMIN) can lift a block from the console (`DELETE /staff/seating-ip-blocks/{fingerprint}`), which resets the counters. Audited — a lift is a decision someone owns, and the shared-NAT case (a whole venue behind one address) is exactly when it's needed.
+- **Isolation:** blocking an IP never locks the table and never affects other guests at it — the same principle as D-08's activation lockout. A venue behind carrier-grade NAT may see more collateral blocking, which is why the override exists and why the limit is configurable (set `0` to disable).
+- **Retention:** standing rows are pruned after 30 days of inactivity; they exist for abuse control, not for profiling.
+
+**Where:** `SeatingRequestIpStat`, `SeatingRequest.ipHash`, `RestaurantSettings.seatingRequestIpStrikeLimit/seatingRequestIpBlockMinutes`, `GET /staff/seating-requests` (`ip` block), `DELETE /staff/seating-ip-blocks/{ipFingerprint}`, socket `seating.ip_standing_changed`, security.md §4.5 (D9).

@@ -138,10 +138,11 @@ An earlier draft printed a 4-digit PIN **on the same card as the QR**, which mad
 **Default path — staff opens the table.** When a party is seated, the waiter or cashier taps **Open table** in the console. That creates the `table_session` with `origin = STAFF_OPEN` and returns the guest-facing session URL (encoded in a short link/QR the guest can scan from the staff tab if needed). Nothing is printed, nothing is reused, and a photo of the wall card grants browsing only.
 
 **Guest-initiated — "I'm seated" (D-23).** A guest can ask for attention instead of flagging someone down: while the table has no active session, the guest page shows an **I'm seated** button.
-- `POST /sessions/seating-request` → `seating_requests` row (`PENDING`, `expires_at = now + seating_request_ttl_minutes`, default 10) and a `seating.requested` event to the `waiters`/`floor` rooms.
+- `POST /t/{token}/seating-request` → `seating_requests` row (`PENDING`, `expires_at = now + seating_request_ttl_minutes`, default 10) and a `seating.requested` event to the `waiters`/`floor` rooms.
 - The waiter console shows **"Table N — ready to be seated"** with the request age and an optional party size, ordered oldest-first. **Approve** is one tap → creates the `STAFF_OPEN` session, marks the request `APPROVED` (`resolved_by_id`, `resolved_at`), emits `seating.approved`, and hands the guest straight into the menu. **Decline** marks it `DECLINED` and returns the guest to the menu-only view.
 - **Rate limit:** one request per **2 minutes per table** (`seating_request_cooldown_seconds`, 120). A second tap inside the window returns the existing pending request instead of creating a new one, so double-tapping or two guests at the table can't spam the console.
 - **Auto-expiry:** a sweep marks `PENDING` rows past `expires_at` as `EXPIRED` and emits `seating.expired`; the guest sees "no one has come yet — call a waiter" and the button reappears. Stale requests never accumulate in the queue.
+- **Per-IP budget (D-24):** each request is stamped with an HMAC of the caller's address, and declined/expired requests add strikes to that IP's standing row (`seating_request_ip_stats`). At the configurable limit (default 3) the IP is blocked for the configured window (default 60 min) and further requests get a generic 429. The block never touches the table or other guests at it, and a manager can lift it. The waiter console shows the standing per row ("3 declined · 4 expired", fingerprint prefix) so a serial requester is visible before it reaches the threshold.
 - **Audited:** approvals record the resolving staff user (`seating.approved` in the audit chain, action `session.opened_from_request`), so "who seated this table" is answerable.
 - If a table already has an active session, the request is rejected (`TABLE_ALREADY_OCCUPIED`) — the guest should just reload the page.
 
@@ -149,7 +150,7 @@ An earlier draft printed a 4-digit PIN **on the same card as the QR**, which mad
 - **6 digits**, generated with `crypto.randomInt` from a 1,000,000 space, stored as an **argon2id** hash in `table_sessions.activation_pin_hash`.
 - **Single-use** (`activation_pin_used_at`), **15-minute TTL** (`activation_pin_expires_at`, `pin_ttl_minutes`), bound to the seating — not to the table and not to the card.
 - Shown **only on the waiter/cashier console** (`activation_pin_issued_by_id` records who issued it); given verbally or written on a slip. It is never part of the printed QR card, and regenerating a seating's PIN invalidates the previous one.
-- Flow: `POST /sessions/activate { pin }` with the table token → constant-time verify against the *current* seating's PIN → success sets `activated_at`, `activation_pin_used_at`, `origin = GUEST_PIN`, table `OCCUPIED`.
+- Flow: `POST /t/{token}/activate { pin }` → constant-time verify against the *current* seating's PIN → success sets `activated_at`, `activation_pin_used_at`, `origin = GUEST_PIN`, table `OCCUPIED`.
 - Because the code is per-seating and short-lived, a photographed card is worthless and a PIN overheard at one seating cannot be replayed at the next.
 
 **Lockout that can't be weaponised (ADR D-08).** Three counters, three different jobs:
@@ -166,7 +167,7 @@ A remote attacker spraying codes from elsewhere hits the per-IP ceiling (`activa
 
 ### Guest session
 1. `GET /t/{token}` validates the token (exists, active, not revoked) and renders the menu in **unactivated** mode.
-2. `POST /sessions/activate` creates the session and returns:
+2. `POST /t/{token}/activate` creates the session and returns:
    - `qr_session` — httpOnly, signed session id, `SameSite=Lax`, TTL = `session_ttl_minutes` (default 4 h, sliding on activity).
    - `qr_table` — table id + token fingerprint, so a session cannot be replayed against a different table.
    - `clientToken` — a 256-bit random bearer, stored **hashed** in `table_sessions.client_token_hash`, also embedded in the session URL (`/t/{token}/menu?st={clientToken}`) and in `localStorage`.
@@ -212,6 +213,7 @@ A remote attacker spraying codes from elsewhere hits the per-IP ceiling (`activa
 | `seating.requested` | requestId, tableId, tableNumber, partySize, createdAt | guest taps "I'm seated" |
 | `seating.approved` / `seating.declined` | requestId, tableId, sessionId, resolvedBy | waiter one-tap approve/decline |
 | `seating.expired` | requestId, tableId | 10-minute expiry sweep |
+| `seating.ip_standing_changed` | fingerprint, declined/expired/approved counts, blockedUntil | IP blocked or unblocked (D-24) |
 | `table.status_changed` | tableId, status | floor view |
 | `game.room_updated` / `game.move` / `game.finished` | room state | gameplay |
 | `leaderboard.updated` | top N | game result |
