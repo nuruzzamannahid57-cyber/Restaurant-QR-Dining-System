@@ -17,6 +17,8 @@ erDiagram
     dining_tables ||--o{ activation_attempts : "logged"
     table_sessions ||--o{ activation_attempts : "logged"
     users ||--o{ mfa_recovery_codes : "holds"
+    dining_tables ||--o{ seating_requests : "asked for"
+    users ||--o{ seating_requests : "approves"
 
     users {
         uuid id PK
@@ -100,6 +102,18 @@ erDiagram
         string code_hash "argon2id"
         datetime used_at
     }
+    seating_requests {
+        uuid id PK
+        uuid table_id FK
+        uuid session_id FK "set on approval"
+        enum status "PENDING|APPROVED|DECLINED|EXPIRED|CANCELLED"
+        int party_size
+        string ip_hash
+        uuid resolved_by_id FK
+        datetime resolved_at
+        datetime expires_at "10-minute TTL"
+        datetime created_at
+    }
     restaurant_settings {
         int id PK "singleton = 1"
         string name_en
@@ -112,6 +126,8 @@ erDiagram
         boolean allow_staff_open_table
         boolean allow_guest_pin_activation
         int pin_ttl_minutes
+        int seating_request_cooldown_seconds "1 per 2 min per table"
+        int seating_request_ttl_minutes
         int activation_max_attempts_per_ip
         int activation_table_lock_minutes
         int cash_timeout_minutes
@@ -482,6 +498,7 @@ erDiagram
 - **Indexes:** order queue `(status, placed_at)`, floor `(status)`, waiter calls `(status, created_at)` and `(session_id, created_at)` for rate limiting, bookings `(status, auto_release_at)` for the auto-release job, reviews `(menu_item_id, status)` for live menu ratings, `payments (status, expires_at)` for the cash/online expiry sweeper, `table_sessions (client_token_expires_at)` for token cleanup, `table_sessions (status, expires_at)` for session expiry.
 - **Activation state lives on `dining_tables`** (`pin_hash`, `pin_fail_count`, `pin_locked_until`) rather than on the session, because the lockout must survive a guest clearing cookies or opening a fresh browser — it is a per-card counter, not a per-session one.
 - **`client_token_hash` is cleared on session close**, so a shared or leaked URL stops working the moment the table is settled.
+- **Seating requests (D-23):** `seating_requests` is pre-session by design (`session_id` is null until approval fills it), indexed on `(table_id, created_at)` for the 2-minute cooldown check and `(status, expires_at)` for the expiry sweep.
 - **Security tables (round 2):** `activation_attempts` (per-IP + per-table lockout history, hashed IPs), `mfa_recovery_codes`, `processed_webhook_events` (unique `(provider, external_event_id)` — replay store), `refunds` (dual control), `reconciliation_runs` (nightly settlement compare), `uploads` (magic-byte + ClamAV lifecycle). See `docs/security.md`.
 - **Hash-chained audit:** `audit_logs.seq` is a monotonic `BigInt`, `hash` covers the row plus `prev_hash`, and the app role has no `UPDATE`/`DELETE` grant on the table. Chain verification is a job and an admin endpoint.
 - **PIN state moved off the table:** activation codes live on `table_sessions` (`activation_pin_hash`, TTL, single-use, issuer) because they belong to one seating; `dining_tables` keeps only short-lived, IP-scoped lockout counters.

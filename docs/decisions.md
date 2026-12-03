@@ -242,3 +242,18 @@ Displayed with a range, not false precision. Out of scope for v1: per-cook routi
 **Decision:** three-tier rate limiting (edge WAF → API per IP/session/account → per feature), hard caps on body size/timeouts/pagination/analytics cost, per-feature budgets (orders, calls, payments, activation, reviews, games), review spam controls (one review per item per session, profanity filter, moderation queue with `Review.status` defaulting to `PENDING`), and module isolation so games/analytics failures leave ordering, kitchen, payment and reviews working.
 
 **Where:** `RestaurantSettings.maxPaymentAttemptsPerSession`, `Review.status/moderationReason`, architecture.md §10, security.md §4.5.
+
+## D-23 — Guest "I'm seated" request with one-tap staff approval
+
+**Concern:** staff-open activation is the default, but it depends on a waiter noticing a party sitting down. If nobody notices, the guest stares at a browsing-only page and has no way to ask for attention that isn't the louder (and more rate-limited) waiter-call channel. The opposite failure is equally real: a free-text or unthrottled "seat me" button becomes console spam.
+
+**Decision:** a distinct, low-friction request channel with staff as the approver.
+- **Guest side:** with no active session, the guest page offers **I'm seated** (`POST /sessions/seating-request`, optional party size). It creates a `seating_requests` row (`PENDING`) with `expires_at = now + seating_request_ttl_minutes` (10) and pushes `seating.requested` to the waiter/floor rooms.
+- **Staff side:** the waiter console lists **"Table N — ready to be seated"** oldest-first with request age (and party size when given). **Approve** is one tap → creates the `STAFF_OPEN` session, sets `APPROVED` + `resolved_by_id`/`resolved_at`, emits `seating.approved`. **Decline** sets `DECLINED`. Both are audited (`session.opened_from_request`).
+- **Rate limit:** **1 per 2 minutes per table** (`seating_request_cooldown_seconds`, 120). A repeat inside the window returns the existing pending request rather than creating a second one, so double-taps and two guests at one table can't flood the queue. Per-IP caps apply on top.
+- **Auto-expiry:** a sweep flips overdue `PENDING` rows to `EXPIRED` and emits `seating.expired`; nothing stale silently occupies the console, and the guest gets a clear "call a waiter" fallback.
+- **Already occupied:** if a session is active, the request is rejected with `TABLE_ALREADY_OCCUPIED` — the guest only needs to reload.
+- **Why not reuse waiter calls?** A seating request is pre-session (no `session_id` yet), has different semantics (approve vs acknowledge), and needs its own cooldown/expiry. Folding it into `waiter_calls` would have meant nullable sessions and a reason-specific state machine inside a table designed for post-order calls.
+- **Why not let the guest self-activate?** That would reopen exactly the gap A1 closed — a QR photo from home ordering food. Approval stays a human decision; the request only shortens the wait.
+
+**Where:** `SeatingRequest` + `SeatingRequestStatus`, `RestaurantSettings.seatingRequestCooldownSeconds/seatingRequestTtlMinutes`, `docs/architecture.md` §4 (activation) and §5 (event catalog), security.md §4.5 (D9), `seating/*` module (Step 2).

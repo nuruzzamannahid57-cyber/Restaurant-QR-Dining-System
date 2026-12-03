@@ -2,7 +2,7 @@
 
 Target: **OWASP ASVS Level 2**, **OWASP Top 10 (2021)** fully mapped, PCI DSS scope reduced to **SAQ A**.
 Status: design for approval · applies to `apps/api`, `apps/web`, `packages/shared`, deployment and venue operations.
-Companion docs: [architecture.md](architecture.md) · [decisions.md](decisions.md) (D-01…D-17) · [security-checklist.md](security-checklist.md) · [deployment.md](deployment.md).
+Companion docs: [architecture.md](architecture.md) · [decisions.md](decisions.md) (D-01…D-23) · [security-checklist.md](security-checklist.md) · [deployment.md](deployment.md).
 
 Nothing in this document is "planned for later" unless it says so explicitly in §15.
 
@@ -123,6 +123,7 @@ Severity: **C**ritical / **H**igh / **M**edium. "Control" points at the enforcin
 | D6 | L7 DDoS | H | CDN/WAF in front, bot protection, per-IP edge limits (`deployment.md`) |
 | D7 | Kitchen DoS via a single huge order | M | Max items per order, rounds/hour cap, KDS is server-paced |
 | D8 | Games abuse (room spam) | L | 3 rooms/table, idle sweep, per-socket move limits |
+| D9 | Seating-request spam / fake "I'm seated" alerts | M | One request per 2 min per table, 10-min auto-expiry, per-IP cap, waiter console shows age + dismiss; approvals are staff-audited (D-23) |
 
 ### 4.6 Elevation of privilege
 

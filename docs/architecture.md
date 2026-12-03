@@ -137,6 +137,14 @@ An earlier draft printed a 4-digit PIN **on the same card as the QR**, which mad
 
 **Default path — staff opens the table.** When a party is seated, the waiter or cashier taps **Open table** in the console. That creates the `table_session` with `origin = STAFF_OPEN` and returns the guest-facing session URL (encoded in a short link/QR the guest can scan from the staff tab if needed). Nothing is printed, nothing is reused, and a photo of the wall card grants browsing only.
 
+**Guest-initiated — "I'm seated" (D-23).** A guest can ask for attention instead of flagging someone down: while the table has no active session, the guest page shows an **I'm seated** button.
+- `POST /sessions/seating-request` → `seating_requests` row (`PENDING`, `expires_at = now + seating_request_ttl_minutes`, default 10) and a `seating.requested` event to the `waiters`/`floor` rooms.
+- The waiter console shows **"Table N — ready to be seated"** with the request age and an optional party size, ordered oldest-first. **Approve** is one tap → creates the `STAFF_OPEN` session, marks the request `APPROVED` (`resolved_by_id`, `resolved_at`), emits `seating.approved`, and hands the guest straight into the menu. **Decline** marks it `DECLINED` and returns the guest to the menu-only view.
+- **Rate limit:** one request per **2 minutes per table** (`seating_request_cooldown_seconds`, 120). A second tap inside the window returns the existing pending request instead of creating a new one, so double-tapping or two guests at the table can't spam the console.
+- **Auto-expiry:** a sweep marks `PENDING` rows past `expires_at` as `EXPIRED` and emits `seating.expired`; the guest sees "no one has come yet — call a waiter" and the button reappears. Stale requests never accumulate in the queue.
+- **Audited:** approvals record the resolving staff user (`seating.approved` in the audit chain, action `session.opened_from_request`), so "who seated this table" is answerable.
+- If a table already has an active session, the request is rejected (`TABLE_ALREADY_OCCUPIED`) — the guest should just reload the page.
+
 **Fallback path — per-seating PIN.** If staff are busy, the console can issue a code for that seating:
 - **6 digits**, generated with `crypto.randomInt` from a 1,000,000 space, stored as an **argon2id** hash in `table_sessions.activation_pin_hash`.
 - **Single-use** (`activation_pin_used_at`), **15-minute TTL** (`activation_pin_expires_at`, `pin_ttl_minutes`), bound to the seating — not to the table and not to the card.
@@ -201,6 +209,9 @@ A remote attacker spraying codes from elsewhere hits the per-IP ceiling (`activa
 | `session.activated` | sessionId, tableNumber, origin | PIN or staff activation |
 | `session.closed` | sessionId, reason | bill paid, staff close, expiry |
 | `table.pin_locked` | tableId, lockedUntil | too many failed activation attempts |
+| `seating.requested` | requestId, tableId, tableNumber, partySize, createdAt | guest taps "I'm seated" |
+| `seating.approved` / `seating.declined` | requestId, tableId, sessionId, resolvedBy | waiter one-tap approve/decline |
+| `seating.expired` | requestId, tableId | 10-minute expiry sweep |
 | `table.status_changed` | tableId, status | floor view |
 | `game.room_updated` / `game.move` / `game.finished` | room state | gameplay |
 | `leaderboard.updated` | top N | game result |
