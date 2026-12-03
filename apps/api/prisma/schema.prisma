@@ -33,6 +33,21 @@ enum SessionStatus {
   EXPIRED
 }
 
+// How a guest session was authorised (see docs/architecture.md §4).
+enum SessionOrigin {
+  GUEST_PIN
+  STAFF_OPEN
+}
+
+// Kitchen station used for per-station ETA queues (see docs/architecture.md §6).
+enum Station {
+  MAIN
+  GRILL
+  FRYER
+  DRINKS
+  DESSERT
+}
+
 enum BookingStatus {
   BOOKED
   SEATED
@@ -203,27 +218,42 @@ model AuditLog {
 // ───────────────────────────── Settings ─────────────────────────────
 
 model RestaurantSettings {
-  id                         Int      @id @default(1)
-  nameEn                     String   @map("name_en")
-  nameBn                     String   @map("name_bn")
-  addressEn                  String?  @map("address_en")
-  addressBn                  String?  @map("address_bn")
-  phone                      String?
-  email                      String?
-  logoUrl                    String?  @map("logo_url")
-  currency                   String   @default("BDT")
-  vatPercent                 Decimal  @default(0) @map("vat_percent") @db.Decimal(5, 2)
-  serviceChargePercent       Decimal  @default(0) @map("service_charge_percent") @db.Decimal(5, 2)
-  wifiSsid                   String?  @map("wifi_ssid")
-  wifiPassword               String?  @map("wifi_password")
-  wifiSecurity               String   @default("WPA") @map("wifi_security")
-  wifiHidden                 Boolean  @default(false) @map("wifi_hidden")
-  gamesEnabled               Boolean  @default(true) @map("games_enabled")
-  reviewsAutoPublish         Boolean  @default(true) @map("reviews_auto_publish")
-  sessionTtlMinutes          Int      @default(240) @map("session_ttl_minutes")
-  bookingAutoReleaseMinutes  Int      @default(15) @map("booking_auto_release_minutes")
-  kitchenParallelSlots       Int      @default(3) @map("kitchen_parallel_slots")
-  updatedAt                  DateTime @updatedAt @map("updated_at")
+  id                        Int      @id @default(1)
+  nameEn                    String   @map("name_en")
+  nameBn                    String   @map("name_bn")
+  addressEn                 String?  @map("address_en")
+  addressBn                 String?  @map("address_bn")
+  phone                     String?
+  email                     String?
+  logoUrl                   String?  @map("logo_url")
+  currency                  String   @default("BDT")
+  vatPercent                Decimal  @default(0) @map("vat_percent") @db.Decimal(5, 2)
+  serviceChargePercent      Decimal  @default(0) @map("service_charge_percent") @db.Decimal(5, 2)
+  wifiSsid                  String?  @map("wifi_ssid")
+  wifiPassword              String?  @map("wifi_password")
+  wifiSecurity              String   @default("WPA") @map("wifi_security")
+  wifiHidden                Boolean  @default(false) @map("wifi_hidden")
+  gamesEnabled              Boolean  @default(true) @map("games_enabled")
+  reviewsAutoPublish        Boolean  @default(true) @map("reviews_auto_publish")
+  sessionTtlMinutes         Int      @default(240) @map("session_ttl_minutes")
+  bookingAutoReleaseMinutes Int      @default(15) @map("booking_auto_release_minutes")
+  kitchenParallelSlots      Int      @default(3) @map("kitchen_parallel_slots")
+
+  // Table activation: QR alone is not enough to order (docs/architecture.md §4).
+  requireTablePin           Boolean  @default(true) @map("require_table_pin")
+  pinMaxAttempts            Int      @default(5) @map("pin_max_attempts")
+  pinLockMinutes            Int      @default(10) @map("pin_lock_minutes")
+  allowStaffOpenTable       Boolean  @default(true) @map("allow_staff_open_table")
+
+  // Cash payments that nobody confirms must not strand a table (§7).
+  cashTimeoutMinutes        Int      @default(10) @map("cash_timeout_minutes")
+
+  // Per-station kitchen capacity, e.g. {"MAIN":3,"GRILL":2,"FRYER":2,"DRINKS":1,"DESSERT":1}
+  stationCapacity           Json?    @map("station_capacity")
+  // Look-back window for measured prep times used by the ETA estimator (§6).
+  prepWindowDays            Int      @default(14) @map("prep_window_days")
+
+  updatedAt                 DateTime @updatedAt @map("updated_at")
 
   @@map("restaurant_settings")
 }
@@ -237,6 +267,16 @@ model DiningTable {
   token          String      @unique
   tokenIssuedAt  DateTime    @default(now()) @map("token_issued_at")
   tokenRevokedAt DateTime?   @map("token_revoked_at")
+
+  // Activation PIN printed on the table card. Stored as a slow hash (argon2id);
+  // the plaintext exists only on the printed card and in the admin's regenerate response.
+  pinHash        String?     @map("pin_hash")
+  pinRotatedAt   DateTime?   @map("pin_rotated_at")
+
+  // Brute-force guard, reset on successful activation or PIN rotation.
+  pinFailCount   Int         @default(0) @map("pin_fail_count")
+  pinLockedUntil DateTime?   @map("pin_locked_until")
+
   status         TableStatus @default(FREE)
   isActive       Boolean     @default(true) @map("is_active")
   createdAt      DateTime    @default(now()) @map("created_at")
@@ -260,10 +300,16 @@ model TableSession {
   id         String        @id @default(uuid()) @db.Uuid
   tableId    String        @map("table_id") @db.Uuid
   status     SessionStatus @default(ACTIVE)
+  origin     SessionOrigin @default(GUEST_PIN)
   startedAt  DateTime      @default(now()) @map("started_at")
   lastSeenAt DateTime      @default(now()) @map("last_seen_at")
   expiresAt  DateTime      @map("expires_at")
   closedAt   DateTime?     @map("closed_at")
+
+  // URL-fallback bearer for browsers that drop cookies (captive-portal mini-browsers).
+  // Only the hash is stored; the raw token appears in the shareable session URL.
+  clientTokenHash      String?   @unique @map("client_token_hash")
+  clientTokenExpiresAt DateTime? @map("client_token_expires_at")
 
   table       DiningTable  @relation(fields: [tableId], references: [id], onDelete: Restrict)
   orders      Order[]
@@ -275,6 +321,7 @@ model TableSession {
 
   @@index([tableId, status])
   @@index([status, expiresAt])
+  @@index([clientTokenExpiresAt])
   @@map("table_sessions")
 }
 
@@ -330,6 +377,7 @@ model MenuItem {
   price           Decimal  @db.Decimal(10, 2)
   imageUrl        String?  @map("image_url")
   prepTimeMinutes Int      @default(15) @map("prep_time_minutes")
+  station         Station  @default(MAIN)
   isVeg           Boolean  @default(true) @map("is_veg")
   isAvailable     Boolean  @default(true) @map("is_available")
   isActive        Boolean  @default(true) @map("is_active")
@@ -570,6 +618,12 @@ model Payment {
   confirmedById        String?        @map("confirmed_by_id") @db.Uuid
   confirmedAt          DateTime?      @map("confirmed_at")
   paidAt               DateTime?      @map("paid_at")
+
+  // Cash (and abandoned online) payments expire so a table never sits in PAYING forever.
+  expiresAt            DateTime?      @map("expires_at")
+  cancelledAt          DateTime?      @map("cancelled_at")
+  cancelReason         String?        @map("cancel_reason")
+
   createdAt            DateTime       @default(now()) @map("created_at")
   updatedAt            DateTime       @updatedAt @map("updated_at")
 
@@ -579,8 +633,12 @@ model Payment {
   items       PaymentItem[]
 
   @@unique([gateway, gatewayTransactionId])
+  // Note: no DB-level "one open cash payment per bill" constraint — split-by-equal
+  // legitimately creates several CASH/PENDING rows for one bill. The cashier flow
+  // takes a row lock on the bill and reuses/cancels the existing pending row instead.
   @@index([billId, status])
   @@index([sessionId])
+  @@index([status, expiresAt])
   @@index([status, method])
   @@map("payments")
 }
