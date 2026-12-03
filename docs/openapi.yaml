@@ -21,7 +21,7 @@ info:
 
     **Rate limits.** Each operation declares `x-rate-limit` (`burst`/`window`/`scope`, plus `venue` where it differs). Exceeding it returns 429 with `Retry-After`. Limits are enforced in three tiers: edge (WAF), API (per IP/session/account/device) and per feature.
 
-    **Traffic classification (ADR D-25).** Every request is classified as **venue** or **off-site** by matching the resolved client address against `RestaurantSettings.venueIpRanges` (CIDR). Venue traffic is never throttled, struck or blocked by an **IP-keyed** control — the guest WiFi and staff VLAN share a handful of addresses, so an IP-keyed budget would let one abusive device throttle the whole restaurant. For venue traffic those controls are keyed by `tableId` + device id instead (`X-Device-Id`, a first-party random id the client stores locally), falling back to `tableId` alone when the client sends none. Off-site traffic keeps strict per-IP limits and the D-24 strike/block rules. Rate-limit `scope: device_table` means exactly this substitution.
+    **Traffic classification (ADR D-25).** Every request is classified as **venue** or **off-site** by matching the resolved client address against `RestaurantSettings.venueIpRanges` (CIDR). Venue traffic is never throttled, struck or blocked by an **IP-keyed** control — the guest WiFi and staff VLAN share a handful of addresses, so an IP-keyed budget would let one abusive device throttle the whole restaurant. For venue traffic those controls are keyed by `tableId` + device id instead (`X-Device-Id`, a first-party random id the client stores locally), falling back to `tableId` alone when the client sends none. Off-site traffic keeps strict per-IP limits and the D-24 strike/block rules. Rate-limit `scope: device_table` means exactly this substitution, and `scope: account_ip` / `session_ip` mean an **account (or session) + address pair** — one account's failures can never throttle a colleague's login, and a whole venue behind one address is not treated as one credential.
 
     **Proxy trust (ADR D-26).** The client address is taken from the connection peer unless that peer is inside a trusted proxy range (env `TRUSTED_PROXY_CIDRS`, never admin-editable); only then is `X-Forwarded-For` read, walking `trustedProxyHops` from the right and ignoring client-supplied left-hand entries. A forged `X-Forwarded-For` from an untrusted peer is ignored, and a forged one that claims a venue address gains nothing because venue classification is only ever used to *relax* IP-keyed limits, never to grant access.
 
@@ -2681,7 +2681,8 @@ paths:
       tags: [Staff auth]
       summary: Email + password login
       description: |
-        argon2id verification with a dummy hash for unknown emails (uniform timing) and a generic error, so accounts cannot be enumerated. Per-account and per-IP throttling with exponential backoff; repeated failures lock the account briefly (`ACCOUNT_LOCKED`).
+        argon2id verification with a dummy hash for unknown emails (uniform timing) and a generic error, so accounts cannot be enumerated.
+        **Throttling is keyed by account + IP pair first** (`scope: account_ip`, 5 / 5 min), so repeated failures against one account never slow a colleague signing in from the same address — which matters because the whole staff works from the venue's network. On top of that: a strict per-IP ceiling off-site (10 / 5 min) and a deliberately high one for venue traffic (60 / min) that only stops a scripted flood. **The real defence is the per-account lockout with exponential backoff** (`failed_login_count` / `locked_until`, `ACCOUNT_LOCKED`), which follows the account regardless of address — an attacker rotating IPs just hits the account lock.
         If the account has MFA, the response is **202** with a short-lived `challengeId` instead of tokens — no session exists until `POST /auth/mfa/verify` succeeds.
       security: []
       parameters:
@@ -2720,7 +2721,12 @@ paths:
               schema: { $ref: '#/components/schemas/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
       x-roles: [public]
-      x-rate-limit: { burst: 5, window: 1m, scope: ip }
+      x-rate-limit:
+        burst: 5
+        window: 5m
+        scope: account_ip
+        venue: { scope: ip, burst: 60, window: 1m }
+        off_site: { scope: ip, burst: 10, window: 5m }
       x-audit: auth.login_attempt
 
   /auth/mfa/verify:
@@ -2753,7 +2759,12 @@ paths:
               schema: { $ref: '#/components/schemas/Problem' }
         '429': { $ref: '#/components/responses/RateLimited' }
       x-roles: [public]
-      x-rate-limit: { burst: 5, window: 5m, scope: ip }
+      x-rate-limit:
+        burst: 5
+        window: 5m
+        scope: account_ip
+        venue: { scope: ip, burst: 30, window: 1m }
+        off_site: { scope: ip, burst: 10, window: 5m }
       x-audit: auth.mfa_verified
 
   /auth/step-up:
@@ -2821,7 +2832,12 @@ paths:
               schema: { $ref: '#/components/schemas/TokenPair' }
         '401': { $ref: '#/components/responses/Unauthorized' }
       x-roles: [refresh-cookie]
-      x-rate-limit: { burst: 30, window: 1m, scope: ip }
+      x-rate-limit:
+        burst: 30
+        window: 1m
+        scope: session_ip
+        venue: { scope: ip, burst: 120, window: 1m }
+        off_site: { scope: ip, burst: 30, window: 1m }
 
   /auth/logout:
     post:

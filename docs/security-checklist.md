@@ -36,7 +36,7 @@ Legend: 🚫 Blocker · ⚠️ Must be true before go-live · 🔁 Recurring
 | 2.3 | Step-up MFA enforced for price changes, refunds, user management, token/PIN regeneration | 🚫 CI | ☐ |
 | 2.4 | JWT algorithm pinned; 10-min access expiry; refresh rotation with reuse detection revokes the family | 🚫 CI | ☐ |
 | 2.5 | Password change revokes all sessions; "revoke all" works end to end | ⚠️ CI | ☐ |
-| 2.6 | Login throttling per account **and** per IP; generic errors; no user enumeration (timing + wording) | ⚠️ CI | ☐ |
+| 2.6 | Login throttling keyed on **account+IP pair** first, with a class-aware per-IP ceiling (60/min venue, 10/5 min off-site) and per-account lockout + backoff; 8 colleagues on one venue address all succeed, one account's failures lock only it (test V8); generic errors; no user enumeration (timing + wording) | 🚫 CI | ☐ |
 | 2.7 | Cookies are `__Host-` prefixed, `Secure`, `HttpOnly`, `SameSite` correct per role | ⚠️ Manual | ☐ |
 | 2.8 | Staff "active sessions/device list" shows IP, user agent, last used, with per-device revoke | ⚠️ Manual | ☐ |
 

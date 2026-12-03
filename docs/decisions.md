@@ -116,13 +116,18 @@ Displayed with a range, not false precision. Out of scope for v1: per-cook routi
 
 **Where:** `User.password*`, `RefreshToken.familyId`, `auth/password.service.ts`, `auth/auth.tokens.ts`, security.md §5 A02/A07.
 
-## D-11 — Login throttling without user enumeration
+## D-11 — Login throttling: account+IP pair first, account lockout as the real defence
 
 **Concern:** credential stuffing and timing-based account discovery.
 
-**Decision:** per-account and per-IP counters with exponential backoff; `users.failed_login_count` + `locked_until` for the account lock (short, self-clearing, staff-clearable); **generic** error (`INVALID_CREDENTIALS`) for both wrong password and unknown email, with the same code path cost (dummy hash verify for unknown users so timing is uniform); no "this email exists" on any endpoint (including password reset, which is admin-initiated only).
+**Decision:** three layers, with the **composite key as the primary limit**:
+1. **Account + IP pair** (`scope: account_ip`, 5 attempts / 5 min) — the primary limit. Failures against `cashier@` never slow `waiter2@` signing in from the same address, and vice versa. Applies to `/auth/login`, `/auth/mfa/verify` and (as `session_ip`) `/auth/refresh`.
+2. **Per-IP ceiling** — coarse second layer: strict off-site (10 / 5 min) and **much higher for venue traffic** (60 logins / min), because a venue address legitimately carries a shift change, several terminals and the office PC at once. It exists to stop a scripted flood, never to arbitrate one account.
+3. **Per-account lockout with exponential backoff** — the real anti-guessing control. `users.failed_login_count` + `locked_until` follow the *account* regardless of address, so rotating IPs buys an attacker nothing. Short, self-clearing, clearable by a user-administering role, audited and alerted on spikes.
 
-**Where:** `auth/throttle.ts`, `User.failedLoginCount/lockedUntil`.
+Also **generic** `INVALID_CREDENTIALS` for both wrong password and unknown email, with the same code path cost (dummy argon2id verify for unknown users so timing is uniform), and no "this email exists" anywhere (password reset is admin-initiated only).
+
+**Where:** `auth/throttle.ts` (composite-key limiter + backoff), `User.failedLoginCount/lockedUntil`, `x-rate-limit` on `/auth/login`, `/auth/mfa/verify`, `/auth/refresh`, security.md §5 (A07).
 
 ## D-12 — Payment integrity: hosted checkout, server-side money, replay-proof webhooks, dual control
 
@@ -280,12 +285,13 @@ Displayed with a range, not false precision. Out of scope for v1: per-cook routi
 **Decision:** classify each request, then choose the key by class.
 - **Classification.** The resolved client address is matched against `RestaurantSettings.venueIpRanges` (CIDR list, admin-editable, audited on change, empty = everything off-site). A match marks the request `source = VENUE`. Classification only ever *relaxes* IP-keyed limits — it never grants access to anything, so forging it buys nothing.
 - **Keying.** For venue traffic, every IP-keyed control is replaced by a **`tableId` + device id** key (`X-Device-Id`, a first-party random value stored client-side; falls back to `tableId` alone when absent). Concretely: seating budgets become `DEVICE_TABLE` rows, activation lockout counts per device+table instead of per address, and the global IP throttle plus guest endpoint throttles count per session/table.
+- **Auth is the same problem, one step further.** Staff share the venue address too, so `/auth/login`, `/auth/mfa/verify` and `/auth/refresh` key **primarily on an account (or session) + IP pair** for everyone — that part needs no classification. The per-IP ceiling behind it *is* class-aware: strict off-site, much higher for venue traffic (60 logins/min), since it only exists to stop a scripted flood and a shift change is not an attack. Account lockout, which follows the account regardless of address, remains the real control (D-11).
 - **Never a blanket venue block.** `venueIpRanges` addresses never produce an `IP_ADDRESS` budget row. The only thing that can be blocked is one device at one table, or one table session.
 - **Off-set unchanged.** Non-venue traffic keeps strict per-IP limits and the D-24 strike/block rules; nothing was loosened for the internet.
 - **Visibility.** Seating requests from off-site addresses are flagged **"off-site"** in the waiter console and ranked **below** on-site requests (on-site first, oldest first within each group). They are not hidden — guests on mobile data are legitimate, they just deserve a second look.
 - **Why a device id and not a cookie session:** seating requests happen *before* a session exists, so there is nothing else stable to key on. The id is explicitly not an authenticator, is never used for authorization, and rotating it only resets that device's own budget — an acceptable trade for keeping the venue's other tables working.
 
-**Where:** `RestaurantSettings.venueIpRanges`, `TrafficSource`, `SeatingBudgetKey`, `SeatingRequestBudget`, `SeatingRequest.source/budgetKeyHash`, `ActivationAttempt.source/budgetKeyHash`, `x-rate-limit.venue` on the affected operations, `GET /staff/seating-requests` ordering, D-24 (revised), security.md §4.5 (D10) and §14 (venue-traffic test).
+**Where:** `RestaurantSettings.venueIpRanges`, `TrafficSource`, `SeatingBudgetKey`, `SeatingRequestBudget`, `SeatingRequest.source/budgetKeyHash`, `ActivationAttempt.source/budgetKeyHash`, `x-rate-limit.venue` on the affected operations (including the auth endpoints), `GET /staff/seating-requests` ordering, D-11 (revised), D-24 (revised), security.md §4.5 (D10) and §14 (venue-traffic test).
 
 ## D-26 — Which address is "the client": trusted proxies only
 

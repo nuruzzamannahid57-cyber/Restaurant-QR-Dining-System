@@ -1,6 +1,6 @@
 # Test case: venue traffic must never be blocked as a whole (D-25)
 
-**Requirement.** With `venueIpRanges` configured, fifty distinct tables on one venue address can all request seating, while a single spamming device is blocked — and only that device. Off-site requests keep strict per-IP rules and are ranked below on-site requests.
+**Requirement.** With `venueIpRanges` configured, fifty distinct tables on one venue address can all request seating, while a single spamming device is blocked — and only that device. Off-site requests keep strict per-IP rules and are ranked below on-site requests. The same principle governs staff auth: eight colleagues on one venue address can all sign in, and six bad passwords lock one account rather than the team.
 
 **Runs in:** `apps/api/test/venue-traffic.spec.ts` (Step 3 scaffold; Jest + Supertest against a disposable Postgres, `X-Forwarded-For` driven through a trusted-proxy peer).
 **Blocks CI:** yes — tagged `@security`, part of the suite that fails the build (`security.md` §14, checklist 1.13).
@@ -99,6 +99,28 @@ Assertions: a spoofed venue claim from an untrusted peer never yields `DEVICE_TA
 - 200 `GET /t/{token}` from the venue IP with distinct `X-Device-Id`s → no `429` (venue scope `table`).
 - 200 `GET /t/{token}` from `203.0.113.9` → `429` after the configured 30/min, `Retry-After` present.
 
+### V8 — staff auth from the venue address keys on account + IP, not the address (D-11)
+
+Eight staff accounts sign in from the **same** venue address within one minute:
+
+```
+for user in [admin, cashier1, cashier2, waiter1..3, kitchen1, kitchen2]:
+  POST /auth/login { user.email, user.password }    (X-Forwarded-For: 10.20.7.42)
+```
+
+Assertions:
+
+- **8 × 200** (or `202` where MFA is enrolled) — the eighth login is not throttled by the previous seven. A shift change must never lock the team out.
+- The per-IP ceiling that *would* trip (`60/min` venue) is untouched at 8 requests; with 61 requests from the venue address the 61st returns **429** with `Retry-After` — the ceiling still exists, it just isn't reached by normal use.
+- **6 wrong passwords against one account** (`cashier1@`) from the same address:
+  - the first 5 return **401 `INVALID_CREDENTIALS`** (generic, no enumeration),
+  - the account is then locked → **423 `ACCOUNT_LOCKED`** with `Retry-After`, driven by `users.failed_login_count` / `locked_until`,
+  - **the other seven accounts still log in successfully** from that same address during the lock — neither the address nor the colleagues are punished,
+  - the same account is still locked when attempted from a *different* IP (`203.0.113.9`), proving the lock follows the account and rotating IPs does not reset it,
+  - no `IP_ADDRESS` budget or block was created for `10.20.7.42`.
+- **Off-site counterpart:** 6 wrong passwords against `waiter1@` from `203.0.113.9` lock only that account; the 11th login attempt overall from that address hits the strict off-site ceiling (**429**), while the venue address is unaffected.
+- `/auth/mfa/verify` and `/auth/refresh` follow the same keying: one account's expired-code fumbling does not slow another account's refresh.
+
 ---
 
 ## 3. Reference implementation sketch
@@ -146,6 +168,20 @@ describe('venue traffic keying (D-25/D-26)', () => {
     // same venue IP, different table → still fine
     expect((await asVenue(8, 'dev-table-8')).status).toBe(201);
     expect(await db.seatingRequestBudget.count({ where: { keyType: 'IP_ADDRESS' } })).toBe(0);
+  });
+
+  it('V8: eight staff sign in from one venue address; one account locks alone', async () => {
+    const logins = await Promise.all(staff.map((u) =>
+      venueLogin(u.email, u.password)));           // X-Forwarded-For: VENUE_IP
+    expect(logins.map((r) => r.status)).toEqual([200, 200, 200, 202, 200, 200, 202, 200]);
+
+    for (let i = 0; i < 6; i++) await venueLogin('cashier1@venue.test', 'wrong-password-123');
+    expect((await venueLogin('cashier1@venue.test', 'wrong-password-123')).status).toBe(423);
+
+    // colleagues unaffected from the same address
+    expect((await venueLogin('waiter2@venue.test', staff[2].password)).status).not.toBe(429);
+    // the lock follows the account, not the address
+    expect((await offSiteLogin('cashier1@venue.test', 'wrong-password-123')).status).toBe(423);
   });
 
   it('V3: off-site stays per-IP and cannot dodge by changing device id', async () => { /* … */ });

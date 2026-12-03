@@ -149,7 +149,7 @@ Severity: **C**ritical / **H**igh / **M**edium. "Control" points at the enforcin
 | **A04** Insecure Design | weak flows, no limits, trust in client | Server-authoritative money & game state; per-seating single-use PIN; cash TTL; split allocation locks; abuse budgets; this threat model reviewed per release | `billing/`, `payments/`, `games/`, `sessions/` |
 | **A05** Security Misconfiguration | permissive CORS, verbose errors, default creds | Helmet + explicit CSP; strict CORS allowlist; generic errors with `request_id`; no default accounts (seed requires explicit env); `frame-ancestors 'none'`; `nosniff`; read-only container FS | `main.ts`, `security/headers.ts`, `Dockerfile`, `seed.ts` |
 | **A06** Vulnerable Components | outdated deps, typosquats | Lockfile + `npm ci`; exact pins; `npm audit` + OSV-Scanner blocking high/critical; Dependabot with review; SBOM (CycloneDX); minimal dependency policy | CI `security.yml`, `docs/security.md` §11 |
-| **A07** Identification & Auth Failures | brute force, no MFA, fixation | Login throttling per account + IP; MFA for ADMIN/CASHIER; step-up for sensitive actions; rotating refresh with reuse detection; revoke-all on password change; generic errors; no user enumeration | `auth/*`, `security/mfa.guard.ts` |
+| **A07** Identification & Auth Failures | brute force, no MFA, fixation | Login throttling keyed on **account+IP pair** (one account's failures can't throttle a colleague), class-aware per-IP ceiling, per-account lockout with exponential backoff; MFA for ADMIN/CASHIER; step-up for sensitive actions; rotating refresh with reuse detection; revoke-all on password change; generic errors; no user enumeration | `auth/*`, `auth/throttle.ts`, `security/mfa.guard.ts` |
 | **A08** Software & Data Integrity | supply chain, unsigned artifacts, webhook forgery | Signed commits, protected `main`, SHA-pinned Actions, provenance check, SBOM; webhook signature + re-query + replay store; images scanned (Trivy) | `.github/workflows/*`, `payments/webhook.verifier.ts` |
 | **A09** Logging & Monitoring Failures | no trail, noisy secrets | Hash-chained audit log; structured logs with `request_id`; scrubber; alerts for the events in §13; incident runbook | `audit/`, `security/logger.ts`, `docs/security.md` §13 |
 | **A10** SSRF | server-side fetch to attacker URLs | No user-supplied URLs are fetched. Image ingestion reads only uploaded bytes; webhook validation calls a **fixed, allowlisted** aggregator host from config, never from the request; redirect targets are an allowlist | `payments/adapters/*`, `uploads/image.processor.ts` |
@@ -269,6 +269,7 @@ Required test suites: authorization matrix (role × endpoint × ownership), IDOR
 | V5 | A forged `X-Forwarded-For` from an untrusted peer is ignored and never yields venue treatment |
 | V6 | Activation lockout follows the same keying rules (device+table in-venue, per-IP off-site) |
 | V7 | Throttle bypass applies only to venue traffic; off-site still hits 429 with `Retry-After` |
+| V8 | Eight staff sign in from one venue address; six bad passwords lock **one** account, whose lock still applies from another IP |
 
 ## 15. Residual risks (cannot be fully closed)
 
