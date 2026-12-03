@@ -20,9 +20,12 @@ Legend: 🚫 Blocker · ⚠️ Must be true before go-live · 🔁 Recurring
 | 1.10 | `X-Content-Type-Options: nosniff`, `frame-ancestors 'none'`, `Referrer-Policy: same-origin` present | ⚠️ Manual | ☐ |
 | 1.11 | No `dangerouslySetInnerHTML` in the codebase (or each use DOMPurify-sanitised and reviewed) | 🚫 CI | ☐ |
 | 1.12 | CSRF double-submit enforced on cookie-authenticated unsafe methods; forged-token test fails | 🚫 CI | ☐ |
-| 1.13 | Rate limits verified: orders, waiter calls, activation, seating requests (2 min/table), **per-IP seating strike block and its manager override**, payments, reviews, games | ⚠️ CI | ☐ |
-| 1.14 | Activation lockout cannot be triggered from a foreign IP (regression test for D-08) | 🚫 CI | ☐ |
-| 1.15 | PIN is single-use, 15-min TTL, never printed, never logged | 🚫 Manual | ☐ |
+| 1.13 | Rate limits verified: orders, waiter calls, activation, seating requests (2 min/table), seating strike block and its manager override, payments, reviews, games | ⚠️ CI | ☐ |
+| 1.14 | **Venue traffic never IP-keyed:** 50 tables on one `venueIpRanges` address all seat, one spamming device is blocked alone, zero `IP_ADDRESS` budgets created — [venue-traffic.md](test-cases/venue-traffic.md) V1–V7 green | 🚫 CI | ☐ |
+| 1.15 | `X-Forwarded-For` honoured only from `TRUSTED_PROXY_CIDRS`, walked from the right; forged header from an untrusted peer demotes to off-site (D-26) | 🚫 CI | ☐ |
+| 1.16 | `venueIpRanges` changes are audited and validated as CIDRs; an empty list means everything is off-site | ⚠️ CI | ☐ |
+| 1.17 | Activation lockout cannot be triggered from a foreign IP (regression test for D-08) | 🚫 CI | ☐ |
+| 1.18 | PIN is single-use, 15-min TTL, never printed, never logged | 🚫 Manual | ☐ |
 
 ## 2. Authentication & authorization
 

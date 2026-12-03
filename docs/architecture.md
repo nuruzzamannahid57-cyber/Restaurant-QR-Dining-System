@@ -142,7 +142,10 @@ An earlier draft printed a 4-digit PIN **on the same card as the QR**, which mad
 - The waiter console shows **"Table N — ready to be seated"** with the request age and an optional party size, ordered oldest-first. **Approve** is one tap → creates the `STAFF_OPEN` session, marks the request `APPROVED` (`resolved_by_id`, `resolved_at`), emits `seating.approved`, and hands the guest straight into the menu. **Decline** marks it `DECLINED` and returns the guest to the menu-only view.
 - **Rate limit:** one request per **2 minutes per table** (`seating_request_cooldown_seconds`, 120). A second tap inside the window returns the existing pending request instead of creating a new one, so double-tapping or two guests at the table can't spam the console.
 - **Auto-expiry:** a sweep marks `PENDING` rows past `expires_at` as `EXPIRED` and emits `seating.expired`; the guest sees "no one has come yet — call a waiter" and the button reappears. Stale requests never accumulate in the queue.
-- **Per-IP budget (D-24):** each request is stamped with an HMAC of the caller's address, and declined/expired requests add strikes to that IP's standing row (`seating_request_ip_stats`). At the configurable limit (default 3) the IP is blocked for the configured window (default 60 min) and further requests get a generic 429. The block never touches the table or other guests at it, and a manager can lift it. The waiter console shows the standing per row ("3 declined · 4 expired", fingerprint prefix) so a serial requester is visible before it reaches the threshold.
+- **Abuse budget (D-24, keyed by traffic class in D-25):** every request records its `source` (`VENUE` / `OFF_SITE`) and the HMAC'd budget key it counts against (`seating_request_budgets`).
+  - **Off-site** → keyed **per IP**. Declines and expiries add strikes; at the configured limit (default 3) that address is blocked for the configured window (default 60 min) and gets a generic 429.
+  - **Venue** (source inside `venueIpRanges`) → keyed **per device + table** (`X-Device-Id`, falling back to the table). A venue address is **never** blocked as a whole: fifty tables on the guest WiFi each keep their own budget, and only the device that keeps spamming stops — IP-keying the venue would let one guest degrade service for the entire restaurant.
+  - Blocks never touch the table or other keys, and a manager can lift one. The console shows the standing per row ("3 declined · 4 expired", fingerprint prefix) and ranks **on-site requests above off-site ones**, labelling the latter "off-site" rather than hiding it.
 - **Audited:** approvals record the resolving staff user (`seating.approved` in the audit chain, action `session.opened_from_request`), so "who seated this table" is answerable.
 - If a table already has an active session, the request is rejected (`TABLE_ALREADY_OCCUPIED`) — the guest should just reload the page.
 
@@ -153,12 +156,12 @@ An earlier draft printed a 4-digit PIN **on the same card as the QR**, which mad
 - Flow: `POST /t/{token}/activate { pin }` → constant-time verify against the *current* seating's PIN → success sets `activated_at`, `activation_pin_used_at`, `origin = GUEST_PIN`, table `OCCUPIED`.
 - Because the code is per-seating and short-lived, a photographed card is worthless and a PIN overheard at one seating cannot be replayed at the next.
 
-**Lockout that can't be weaponised (ADR D-08).** Three counters, three different jobs:
+**Lockout that can't be weaponised (ADR D-08/D-25).** The key follows the traffic class: venue failures count per device+table, off-site failures per IP. Three counters, three different jobs:
 | Counter | Scope | Purpose |
 |---|---|---|
 | `activation_attempts (table_id, created_at)` | per table | history & waiter visibility |
-| `activation_attempts (ip_hash, created_at)` | per IP (HMAC, not raw) | blocks one attacker without touching other guests |
-| `dining_tables.activation_fail_count` / `activation_locked_until` | per table | **only raised by an IP already associated with that table** (same IP that earlier activated it, or the venue network), capped at `activation_table_lock_minutes` (default 5) |
+| `activation_attempts (ip_hash, created_at)` | per IP (HMAC, not raw) | off-site only — venue traffic is keyed by `budget_key_hash` (device+table) instead |
+| `dining_tables.activation_fail_count` / `activation_locked_until` | per table | **only raised by venue traffic or by an IP already associated with that table**, capped at `activation_table_lock_minutes` (default 5) |
 
 A remote attacker spraying codes from elsewhere hits the per-IP ceiling (`activation_max_attempts_per_ip`, default 10/hour) and backoff, and **cannot** drive the table into a locked state — so the guests physically at table 7 never get locked out by someone at home. Exponential backoff (`activation_backoff_base_seconds`, doubling per failure, capped at 60 s) is applied before the comparison and returned as `Retry-After`; there is no CAPTCHA, since a proof-of-work challenge on a 1-in-10⁶ guess adds no security over the attempt ceiling and hurts a hungry guest on 3G.
 - **Waiter console action:** one tap — **Clear lock / re-issue PIN** — resets the table counters, drops the table lock and mints a fresh seating PIN. Audited (`auth.pin_reissued`, `auth.lock_cleared`) with actor and table.
@@ -213,7 +216,7 @@ A remote attacker spraying codes from elsewhere hits the per-IP ceiling (`activa
 | `seating.requested` | requestId, tableId, tableNumber, partySize, createdAt | guest taps "I'm seated" |
 | `seating.approved` / `seating.declined` | requestId, tableId, sessionId, resolvedBy | waiter one-tap approve/decline |
 | `seating.expired` | requestId, tableId | 10-minute expiry sweep |
-| `seating.ip_standing_changed` | fingerprint, declined/expired/approved counts, blockedUntil | IP blocked or unblocked (D-24) |
+| `seating.standing_changed` | keyType (IP_ADDRESS\|DEVICE_TABLE), fingerprint, counts, blockedUntil | a budget key blocked or cleared (D-24/D-25) |
 | `table.status_changed` | tableId, status | floor view |
 | `game.room_updated` / `game.move` / `game.finished` | room state | gameplay |
 | `leaderboard.updated` | top N | game result |
@@ -333,7 +336,8 @@ Full threat model, per-threat controls and the OWASP Top 10 / ASVS L2 mapping li
 
 ## 10. Availability, degradation and observability
 
-- **Rate limits, three tiers:** edge (WAF/CDN), API (per IP / per session / per account), and per feature — orders 10 rounds/hour/session, waiter calls 1/60 s per reason and 3 open, payments `max_payment_attempts_per_session` (5), activation 10/hour/IP + backoff, reviews 1 per item per session, game rooms 3 concurrent per table.
+- **Rate limits, three tiers:** edge (WAF/CDN), API (per IP / per session / per account / per device), and per feature — orders 10 rounds/hour/session, waiter calls 1/60 s per reason and 3 open, payments `max_payment_attempts_per_session` (5), activation backoff plus a per-key ceiling, reviews 1 per item per session, game rooms 3 concurrent per table.
+- **Venue traffic is never IP-keyed (D-25).** For requests whose resolved address is inside `RestaurantSettings.venueIpRanges`, every IP-keyed limit and strike is replaced by `tableId` + device (or session) keys. A venue address can front an entire restaurant, so an IP-keyed budget there converts one guest's abuse into an outage for everyone. The client address is resolved only through trusted proxies — `X-Forwarded-For` is read from the right, and only when the peer is in `TRUSTED_PROXY_CIDRS` (D-26).
 - **Hard caps:** request body limits (1 MB JSON, 5 MB image), 10 s upstream timeouts, pagination capped at 100 rows, analytics queries bounded by date range and cost limits (no unbounded aggregates).
 - **Graceful degradation:** games and analytics are isolated modules — if the games gateway or the reporting queries fail, ordering, kitchen, payment and review paths keep serving. Menu reads come from a cached snapshot so a DB hiccup doesn't take down browsing.
 - **Observability:** structured JSON logs with `request_id` propagated to the client error page; metrics for order latency, payment success rate, webhook failures, activation failures; alerts listed in security.md §13.
@@ -350,7 +354,7 @@ Full threat model, per-threat controls and the OWASP Top 10 / ASVS L2 mapping li
 - **API unit/integration:** Jest + Supertest against a disposable Postgres (order state machine, ETA, bill math, split allocation, webhook idempotency/signature, RBAC matrix, rate limits).
 - **Web:** React Testing Library for cart/tracker/i18n; Playwright e2e for the critical path: scan → order → KDS accept/cook/ready → request bill → mock pay → review → admin moderation.
 - **Realtime:** socket.io-client integration tests asserting room fan-out for orders, calls and games, plus **negative** cases — a guest socket cannot join another table's session room, and a WAITER socket cannot join `cashier`.
-- **Security suites (blocking CI):** authorization matrix (role × endpoint × ownership, fails if a route has no policy), IDOR probes on every id-bearing route, SQLi/XSS payload corpus, CSRF forgery, activation lockout-not-wearable regression (D-08), webhook forgery/replay/amount-tamper, concurrent double-pay race, EICAR upload quarantine, log-scrub (no POW/token/PIN in logs). Details in [security.md](security.md) §14.
+- **Security suites (blocking CI):** authorization matrix (role × endpoint × ownership, fails if a route has no policy), IDOR probes on every id-bearing route, SQLi/XSS payload corpus, CSRF forgery, activation lockout-not-wearable regression (D-08), **venue-traffic invariants** (50 tables on one venue address all seat, one spamming device is blocked and the others are not — [test-cases/venue-traffic.md](test-cases/venue-traffic.md)), webhook forgery/replay/amount-tamper, concurrent double-pay race, EICAR upload quarantine, log-scrub (no POW/token/PIN in logs). Details in [security.md](security.md) §14.
 
 ## 13. Proposed build order (approval gates)
 

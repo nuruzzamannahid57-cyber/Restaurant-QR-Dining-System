@@ -15,8 +15,9 @@ Currency: **BDT (৳)** · Languages: **English + বাংলা** · Status: *
 | [docs/deployment.md](docs/deployment.md) | Container hardening, secrets, DB roles, RPO/RTO backups, TLS/WAF, **venue network (guest WiFi VLAN split)**, retention jobs |
 | [docs/openapi.yaml](docs/openapi.yaml) | OpenAPI 3.1 — every REST endpoint with role, validation, rate limit, idempotency, audit and emitted events; validates clean with Redocly |
 | [docs/websocket-events.md](docs/websocket-events.md) | Socket.IO contract — auth handshake, rooms and join rules, event catalog, payloads, limits, recovery |
-| [docs/decisions.md](docs/decisions.md) | ADR log D-01…D-24 — activation model, lockout, MFA, payment integrity, uploads, audit chain, supply chain, privacy, seating requests and their per-IP budget |
-| [apps/api/prisma/schema.prisma](apps/api/prisma/schema.prisma) | Prisma schema — 36 models, 26 enums, validated with the Prisma 6.19 schema validator |
+| [docs/decisions.md](docs/decisions.md) | ADR log D-01…D-26 — activation model, lockout, MFA, payment integrity, uploads, audit chain, supply chain, privacy, seating abuse budgets, venue traffic classification, trusted proxies |
+| [docs/test-cases/venue-traffic.md](docs/test-cases/venue-traffic.md) | Executable spec for venue-traffic keying — 50 tables on one address all seat, one blocked device, proxy spoofing cases |
+| [apps/api/prisma/schema.prisma](apps/api/prisma/schema.prisma) | Prisma schema — 36 models, 28 enums, validated with the Prisma 6.19 schema validator |
 
 ## Stack
 
@@ -41,7 +42,7 @@ Only `apps/api/prisma/schema.prisma` and `docs/` exist so far; application code 
 
 ## Security
 
-The design targets **OWASP ASVS Level 2** with a full OWASP Top 10 mapping ([security.md](docs/security.md)): deny-by-default RBAC with a CI authorization matrix, nonce-based CSP + Trusted Types, hash-chained audit log, magic-byte + ClamAV upload pipeline, replay-proof payment webhooks, and an isolated guest WiFi VLAN that cannot reach staff apps, POS or printers. Go-live requires an independent penetration test — see [security-checklist.md](docs/security-checklist.md).
+The design targets **OWASP ASVS Level 2** with a full OWASP Top 10 mapping ([security.md](docs/security.md)): deny-by-default RBAC with a CI authorization matrix, nonce-based CSP + Trusted Types, hash-chained audit log, magic-byte + ClamAV upload pipeline, replay-proof payment webhooks, and an isolated guest WiFi VLAN that cannot reach staff apps, POS or printers. Because the guest WiFi puts a whole restaurant behind one address, every IP-keyed control is replaced by a table/device key for addresses inside `venueIpRanges` — a venue network is never blocked as a whole ([D-25](docs/decisions.md)). Go-live requires an independent penetration test — see [security-checklist.md](docs/security-checklist.md).
 
 ## Build order
 

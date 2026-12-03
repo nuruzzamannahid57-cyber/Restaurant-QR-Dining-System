@@ -258,17 +258,43 @@ Displayed with a range, not false precision. Out of scope for v1: per-cook routi
 
 **Where:** `SeatingRequest` + `SeatingRequestStatus`, `RestaurantSettings.seatingRequestCooldownSeconds/seatingRequestTtlMinutes`, `docs/architecture.md` §4 (activation) and §5 (event catalog), security.md §4.5 (D9), `seating/*` module (Step 2).
 
-## D-24 — Per-IP budget for seating requests, with staff-visible standing
+## D-24 — Seating-request abuse budget, with staff-visible standing (revised by D-25)
 
 **Concern:** "I'm seated" is cheap to press and cheaper to script. The table cooldown (D-23) caps the rate but not persistence: one device can keep asking for an hour, filling the console with noise and training staff to ignore the queue — the worst outcome for the guests who genuinely need seating. Staff also can't tell a serial requester from a first-time guest, and punishing the table would hit innocent parties.
 
-**Decision:** count strikes **per IP**, never per table, and show the standing to staff.
-- Every request stores `seating_requests.ip_hash` — an HMAC of the address, never the raw IP. A per-IP standing row lives in `seating_request_ip_stats` (`declinedCount`, `expiredCount`, `approvedCount`, `blockedUntil`, `blockReason`, `lastSeenAt`).
+**Decision:** count strikes against a **budget key**, never against a table as a whole, and show the standing to staff. *(Revised in round 4: the key is an IP for off-site traffic and a device+table for traffic from the venue's own network — see D-25.)*
+- Every request records its `source` (`VENUE` / `OFF_SITE`) and the `budget_key_hash` it was counted against. Standing rows live in `seating_request_budgets`, keyed by `keyType` (`IP_ADDRESS` for off-site, `DEVICE_TABLE` for venue traffic) with `declinedCount`, `expiredCount`, `approvedCount`, `blockedUntil`, `blockReason`, `lastSeenAt`. Addresses are only ever stored as HMACs.
 - **What counts:** `DECLINED` and `EXPIRED` add a strike. An **approval never penalises** and clears any active block — staff confirming a real party is the strongest possible signal.
 - **Threshold:** at `seatingRequestIpStrikeLimit` (default 3) the IP is blocked for `seatingRequestIpBlockMinutes` (default 60) and requests return **429 `SEATING_IP_BLOCKED`** with deliberately generic copy ("ask a member of staff directly") so an attacker learns nothing about the counters.
 - **Staff visibility:** the waiter console shows the requesting IP's standing beside each row — "3 declined · 4 expired" plus a fingerprint prefix (`a1b2c3d4`) — and greys out known serial requesters. The count comes from the same row that drives the block, so what staff see and what the system enforces can never disagree.
-- **Override:** a manager (CASHIER/ADMIN) can lift a block from the console (`DELETE /staff/seating-ip-blocks/{fingerprint}`), which resets the counters. Audited — a lift is a decision someone owns, and the shared-NAT case (a whole venue behind one address) is exactly when it's needed.
-- **Isolation:** blocking an IP never locks the table and never affects other guests at it — the same principle as D-08's activation lockout. A venue behind carrier-grade NAT may see more collateral blocking, which is why the override exists and why the limit is configurable (set `0` to disable).
+- **Override:** a manager (CASHIER/ADMIN) can lift a block from the console (`DELETE /staff/seating-budgets/{fingerprint}`), which resets the counters for either key type. Audited — a lift is a decision someone owns, and the shared-address case (carrier NAT, or a venue whose ranges aren't configured yet) is exactly when it's needed.
+- **Isolation:** blocking a key never locks the table and never affects other keys. Off-site traffic is blocked per IP; venue traffic is blocked per device+table only (D-25). A shared address that is *not* in `venueIpRanges` (carrier-grade NAT, a guest hotspot) can still see collateral blocking, which is why the override exists, the limit is configurable (set `0` to disable), and a venue that adds its CIDRs stops being keyed by IP at all.
 - **Retention:** standing rows are pruned after 30 days of inactivity; they exist for abuse control, not for profiling.
 
-**Where:** `SeatingRequestIpStat`, `SeatingRequest.ipHash`, `RestaurantSettings.seatingRequestIpStrikeLimit/seatingRequestIpBlockMinutes`, `GET /staff/seating-requests` (`ip` block), `DELETE /staff/seating-ip-blocks/{ipFingerprint}`, socket `seating.ip_standing_changed`, security.md §4.5 (D9).
+**Where:** `SeatingRequestBudget`, `SeatingRequest.source/budgetKeyHash`, `RestaurantSettings.seatingRequestIpStrikeLimit/seatingRequestIpBlockMinutes`, `GET /staff/seating-requests` (`standing` block + on-site-first ordering), `DELETE /staff/seating-budgets/{fingerprint}`, socket `seating.standing_changed`, security.md §4.5 (D9).
+
+## D-25 — Venue traffic is never IP-keyed; only tables and devices are
+
+**Concern:** every IP-keyed control assumes an address belongs to one actor. Inside a restaurant it doesn't: the guest WiFi hands hundreds of devices one public address (often carrier-grade NAT in Dhaka), and the staff VLAN adds a few more. Applied literally, the D-24 seating block, the D-08 activation lockout and the global IP throttle would let **one abusive device throttle the entire venue** — the exact opposite of their intent. A guest who fat-fingers a PIN could stop the next table from activating; a scripted seating spammer could lock out every diner on the WiFi.
+
+**Decision:** classify each request, then choose the key by class.
+- **Classification.** The resolved client address is matched against `RestaurantSettings.venueIpRanges` (CIDR list, admin-editable, audited on change, empty = everything off-site). A match marks the request `source = VENUE`. Classification only ever *relaxes* IP-keyed limits — it never grants access to anything, so forging it buys nothing.
+- **Keying.** For venue traffic, every IP-keyed control is replaced by a **`tableId` + device id** key (`X-Device-Id`, a first-party random value stored client-side; falls back to `tableId` alone when absent). Concretely: seating budgets become `DEVICE_TABLE` rows, activation lockout counts per device+table instead of per address, and the global IP throttle plus guest endpoint throttles count per session/table.
+- **Never a blanket venue block.** `venueIpRanges` addresses never produce an `IP_ADDRESS` budget row. The only thing that can be blocked is one device at one table, or one table session.
+- **Off-set unchanged.** Non-venue traffic keeps strict per-IP limits and the D-24 strike/block rules; nothing was loosened for the internet.
+- **Visibility.** Seating requests from off-site addresses are flagged **"off-site"** in the waiter console and ranked **below** on-site requests (on-site first, oldest first within each group). They are not hidden — guests on mobile data are legitimate, they just deserve a second look.
+- **Why a device id and not a cookie session:** seating requests happen *before* a session exists, so there is nothing else stable to key on. The id is explicitly not an authenticator, is never used for authorization, and rotating it only resets that device's own budget — an acceptable trade for keeping the venue's other tables working.
+
+**Where:** `RestaurantSettings.venueIpRanges`, `TrafficSource`, `SeatingBudgetKey`, `SeatingRequestBudget`, `SeatingRequest.source/budgetKeyHash`, `ActivationAttempt.source/budgetKeyHash`, `x-rate-limit.venue` on the affected operations, `GET /staff/seating-requests` ordering, D-24 (revised), security.md §4.5 (D10) and §14 (venue-traffic test).
+
+## D-26 — Which address is "the client": trusted proxies only
+
+**Concern:** with venue classification in play, a spoofed address is no longer only a rate-limit nuisance — it decides which keying rules apply. Anything that trusts `X-Forwarded-For` unconditionally lets a client claim any address it likes, including a venue one.
+
+**Decision:**
+- The client address is the TCP peer by default. `X-Forwarded-For` is read **only** when the peer is inside a trusted proxy range, configured by `TRUSTED_PROXY_CIDRS` (env, per environment) — deliberately **not** an admin-editable setting, so a compromised admin account cannot widen the trust boundary.
+- Parsing walks **from the right** past `trustedProxyHops` entries, using the first untrusted hop; client-supplied left-hand entries are ignored. Malformed values, more than 10 hops, or entries that fail to parse cause the peer address to be used.
+- Because spoofing only ever downgrades a request to *off-site* (the stricter branch), a forged header cannot buy relaxed limits, and the failed match is logged as `traffic.classification_mismatch` for alerting.
+- The WAF/CDN must overwrite (not append to) `X-Forwarded-For` at the edge, and the origin security group accepts traffic only from it; these are deployment requirements, tracked in `deployment.md` §8 and the checklist.
+
+**Where:** `RestaurantSettings.trustedProxyHops`, `TRUSTED_PROXY_CIDRS` env, `common/request-context.ts` (Step 3), security.md §4.1 (S9) and §9, deployment.md §8.

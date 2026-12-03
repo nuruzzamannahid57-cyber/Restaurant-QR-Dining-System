@@ -111,11 +111,11 @@ A join attempt for a room the caller doesn't own fails with `error { code: "FORB
 
 | Event | Room(s) | Payload `data` |
 |---|---|---|
-| `seating.requested` | `waiters`, `floor` | `{ requestId, tableId, tableNumber, partySize, note, createdAt, expiresAt, ip: { fingerprint, declinedCount, expiredCount, approvedCount, blockedUntil } }` — the standing lets staff see "3 declined, 4 expired" for that device/network at a glance |
+| `seating.requested` | `waiters`, `floor` | `{ requestId, tableId, tableNumber, partySize, note, source: "VENUE"\|"OFF_SITE", createdAt, expiresAt, standing: { keyType: "IP_ADDRESS"\|"DEVICE_TABLE", fingerprint, declinedCount, expiredCount, approvedCount, blockedUntil }, queuePosition }` — `source` drives the "off-site" badge and the on-site-first ordering; the standing shows "3 declined, 4 expired" for the key in question |
 | `seating.approved` | `waiters`, `floor`, `table:{id}`, `session:{id}` | `{ requestId, tableId, tableNumber, sessionId, resolvedBy: { id, name }, resolvedAt }` |
-| `seating.declined` | `waiters`, `floor`, `table:{id}` | `{ requestId, tableId, tableNumber, resolvedBy, resolvedAt, ip: { fingerprint, declinedCount, expiredCount, blockedUntil } }` |
-| `seating.expired` | `waiters`, `floor`, `table:{id}` | `{ requestId, tableId, tableNumber, expiredAt, ip: { fingerprint, expiredCount, blockedUntil } }` |
-| `seating.ip_standing_changed` | `waiters`, `floor` | `{ fingerprint, declinedCount, expiredCount, approvedCount, blockedUntil, blockReason }` — emitted when an IP is blocked or unblocked, so the console can grey out a serial requester |
+| `seating.declined` | `waiters`, `floor`, `table:{id}` | `{ requestId, tableId, tableNumber, resolvedBy, resolvedAt, standing: { keyType, fingerprint, declinedCount, expiredCount, blockedUntil } }` |
+| `seating.expired` | `waiters`, `floor`, `table:{id}` | `{ requestId, tableId, tableNumber, expiredAt, standing: { keyType, fingerprint, expiredCount, blockedUntil } }` |
+| `seating.standing_changed` | `waiters`, `floor` | `{ keyType: "IP_ADDRESS"\|"DEVICE_TABLE", fingerprint, declinedCount, expiredCount, approvedCount, blockedUntil, blockReason }` — emitted when a key is blocked or cleared, so the console can grey out a serial requester without re-listing |
 
 ### 4.5 Sessions, tables, activation
 
@@ -197,6 +197,7 @@ Codes: `FORBIDDEN_ROOM`, `UNKNOWN_ROOM`, `INVALID_PAYLOAD`, `NOT_YOUR_TURN`, `IL
 
 | Threat | Control here |
 |---|---|
+| Seat-of-pants rate limiting by IP on a shared venue network | Seating standing travels with its `keyType`, so the console shows device+table budgets for venue traffic and IP budgets only for off-site traffic (D-25) |
 | Eavesdropping on other tables (BOLA) | Room authorization server-side; sockets are scoped to the authenticated session/table |
 | Cross-site socket hijack (CSWSH) | `Origin` allowlist in `allowRequest`; `st`/token in `auth` payload, not cookies-only |
 | Forged game results | Server-authoritative state; every move validated; clients never send state |

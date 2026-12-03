@@ -50,6 +50,20 @@ enum ActivationOutcome {
   RATE_LIMITED
 }
 
+// Traffic classification for rate limiting (ADR D-25). VENUE = source address
+// inside RestaurantSettings.venueIpRanges; those requests are never IP-blocked.
+enum TrafficSource {
+  VENUE
+  OFF_SITE
+}
+
+// What a seating-request budget is keyed on (ADR D-25): a whole IP for off-site
+// traffic, or one device-at-a-table for venue traffic.
+enum SeatingBudgetKey {
+  IP_ADDRESS
+  DEVICE_TABLE
+}
+
 // Guest-initiated "I'm seated" request, approved by staff (ADR D-23).
 enum SeatingRequestStatus {
   PENDING
@@ -354,8 +368,18 @@ model RestaurantSettings {
   seatingRequestCooldownSeconds Int  @default(120) @map("seating_request_cooldown_seconds")
   seatingRequestTtlMinutes   Int     @default(10) @map("seating_request_ttl_minutes")
   // Abuse: N declined/expired requests from one IP → block it for M minutes (ADR D-24).
+  // Only applies to OFF_SITE traffic; venue traffic is keyed per device+table (ADR D-25).
   seatingRequestIpStrikeLimit Int    @default(3) @map("seating_request_ip_strike_limit")
   seatingRequestIpBlockMinutes Int   @default(60) @map("seating_request_ip_block_minutes")
+
+  // CIDRs that identify the venue's own network (guest WiFi, staff VLAN, tills).
+  // Matched requests are "venue traffic": never IP-blocked, keyed by table/device.
+  // Admin-editable, audited on change. Empty list = everything is off-site.
+  venueIpRanges              String[] @default([]) @map("venue_ip_ranges")
+  // Trusted hop count for X-Forwarded-For when the peer is a known proxy.
+  // The authoritative list of trusted proxy CIDRs lives in env (TRUSTED_PROXY_CIDRS),
+  // not here, so it cannot be widened by an admin account (ADR D-26).
+  trustedProxyHops           Int      @default(1) @map("trusted_proxy_hops")
   activationMaxAttemptsPerIp Int     @default(10) @map("activation_max_attempts_per_ip")
   activationTableLockMinutes Int     @default(5) @map("activation_table_lock_minutes")
   activationBackoffBaseSeconds Int   @default(2) @map("activation_backoff_base_seconds")
@@ -397,9 +421,10 @@ model DiningTable {
   tokenIssuedAt  DateTime    @default(now()) @map("token_issued_at")
   tokenRevokedAt DateTime?   @map("token_revoked_at")
 
-  // Table-level lockout (ADR D-08). Deliberately SHORT and only raised by failures
-  // from an IP that is already associated with this table, so a remote attacker
-  // cannot deny service to the guests sitting at it.
+  // Table-level lockout (ADR D-08, D-25). Deliberately SHORT and only raised by
+  // failures from the venue network (keyed per device+table later) or from an IP
+  // already associated with this table — a remote attacker cannot lock a real party out,
+  // and a venue address is never locked as a whole.
   activationFailCount  Int       @default(0) @map("activation_fail_count")
   activationLockedUntil DateTime? @map("activation_locked_until")
 
@@ -419,6 +444,7 @@ model DiningTable {
   coupons         Coupon[]
   activationAttempts ActivationAttempt[]
   seatingRequests    SeatingRequest[]
+  seatingBudgets     SeatingRequestBudget[]
 
   @@index([status])
   @@map("tables")
@@ -502,6 +528,9 @@ model ActivationAttempt {
   ipHash            String            @map("ip_hash")
   deviceHash        String?           @map("device_hash")
   outcome           ActivationOutcome
+  // VENUE attempts are keyed per device+table and never lock the whole address (ADR D-25).
+  source            TrafficSource     @default(OFF_SITE)
+  budgetKeyHash     String?           @map("budget_key_hash")
   // Exponential backoff applied to this attempt (0 = none).
   backoffSeconds    Int               @default(0) @map("backoff_seconds")
   createdAt         DateTime          @default(now()) @map("created_at")
@@ -525,8 +554,11 @@ model SeatingRequest {
   status            SeatingRequestStatus @default(PENDING)
   partySize         Int?                 @map("party_size")
   note              String?
+  // How the request was classified and keyed (ADR D-25).
+  source            TrafficSource        @default(OFF_SITE)
   ipHash            String?              @map("ip_hash")
   deviceFingerprint String?              @map("device_fingerprint")
+  budgetKeyHash     String?              @map("budget_key_hash")
   resolvedById      String?              @map("resolved_by_id") @db.Uuid
   resolvedAt        DateTime?            @map("resolved_at")
   expiresAt         DateTime             @map("expires_at")
@@ -540,25 +572,36 @@ model SeatingRequest {
   @@index([tableId, createdAt])
   @@index([status, expiresAt])
   @@index([ipHash, status, createdAt])
+  // Waiter queue ordering: on-site first, then oldest.
+  @@index([status, source, createdAt])
+  @@index([budgetKeyHash, createdAt])
   @@map("seating_requests")
 }
 
-// Per-IP standing for seating requests: strike counters shown to waiters and
-// the block applied once an IP burns through the configured budget (ADR D-24).
-model SeatingRequestIpStat {
-  id            String    @id @default(uuid()) @db.Uuid
-  ipHash        String    @unique @map("ip_hash") // HMAC, never raw
-  declinedCount Int       @default(0) @map("declined_count")
-  expiredCount  Int       @default(0) @map("expired_count")
-  approvedCount Int       @default(0) @map("approved_count")
-  blockedUntil  DateTime? @map("blocked_until")
-  blockReason   String?   @map("block_reason")
-  lastSeenAt    DateTime  @default(now()) @map("last_seen_at")
-  createdAt     DateTime  @default(now()) @map("created_at")
-  updatedAt     DateTime  @updatedAt @map("updated_at")
+// Seating-request standing, keyed by scope (ADR D-24, revised by D-25).
+// OFF_SITE: keyHash = HMAC(ip) — one row per address.
+// VENUE:    keyHash = HMAC(tableId + deviceId) — one row per device at a table,
+//           so a busy venue address can never be blocked as a whole.
+model SeatingRequestBudget {
+  id            String            @id @default(uuid()) @db.Uuid
+  keyType       SeatingBudgetKey
+  keyHash       String            @map("key_hash") // HMAC, never the raw value
+  tableId       String?           @map("table_id") @db.Uuid // set for DEVICE_TABLE keys
+  label         String?           // e.g. "a1b2c3d4" fingerprint shown to staff
+  declinedCount Int               @default(0) @map("declined_count")
+  expiredCount  Int               @default(0) @map("expired_count")
+  approvedCount Int               @default(0) @map("approved_count")
+  blockedUntil  DateTime?         @map("blocked_until")
+  blockReason   String?           @map("block_reason")
+  lastSeenAt    DateTime          @default(now()) @map("last_seen_at")
+  createdAt     DateTime          @default(now()) @map("created_at")
+  updatedAt     DateTime          @updatedAt @map("updated_at")
 
+  table DiningTable? @relation(fields: [tableId], references: [id], onDelete: SetNull)
+
+  @@unique([keyType, keyHash])
   @@index([blockedUntil])
-  @@map("seating_request_ip_stats")
+  @@map("seating_request_budgets")
 }
 
 // ───────────────────────────── Menu ─────────────────────────────

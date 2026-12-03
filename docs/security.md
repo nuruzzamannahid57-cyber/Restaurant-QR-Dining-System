@@ -2,7 +2,7 @@
 
 Target: **OWASP ASVS Level 2**, **OWASP Top 10 (2021)** fully mapped, PCI DSS scope reduced to **SAQ A**.
 Status: design for approval · applies to `apps/api`, `apps/web`, `packages/shared`, deployment and venue operations.
-Companion docs: [architecture.md](architecture.md) · [decisions.md](decisions.md) (D-01…D-23) · [security-checklist.md](security-checklist.md) · [deployment.md](deployment.md).
+Companion docs: [architecture.md](architecture.md) · [decisions.md](decisions.md) (D-01…D-26) · [security-checklist.md](security-checklist.md) · [deployment.md](deployment.md).
 
 Nothing in this document is "planned for later" unless it says so explicitly in §15.
 
@@ -69,6 +69,7 @@ Severity: **C**ritical / **H**igh / **M**edium. "Control" points at the enforcin
 | S6 | Impersonating an aggregator callback | C | Signature verify + server-side re-query + event-id replay store (`payments.webhooks`) |
 | S7 | Staff sharing one login (no accountability) | M | Per-user accounts, MFA, device list, audit actor recorded (`auth`, `audit`) |
 | S8 | Phishing page cloning the menu ("scan here to pay") | H | Verified-name header before payment, own-domain-only payment, look-alike domain watch (`web/verified-header`) |
+| S9 | Forged client address (`X-Forwarded-For`) to earn venue treatment | H | Header honoured only from `TRUSTED_PROXY_CIDRS`, walked from the right, `trustedProxyHops` bounded; spoofing only demotes a request to the stricter off-site branch (D-26) |
 
 ### 4.2 Tampering
 
@@ -123,7 +124,8 @@ Severity: **C**ritical / **H**igh / **M**edium. "Control" points at the enforcin
 | D6 | L7 DDoS | H | CDN/WAF in front, bot protection, per-IP edge limits (`deployment.md`) |
 | D7 | Kitchen DoS via a single huge order | M | Max items per order, rounds/hour cap, KDS is server-paced |
 | D8 | Games abuse (room spam) | L | 3 rooms/table, idle sweep, per-socket move limits |
-| D9 | Seating-request spam / fake "I'm seated" alerts | M | One request per 2 min per table, 10-min auto-expiry, **per-IP strike budget with a configurable block** (D-24), standing visible to staff, approvals staff-audited (D-23); blocks never affect other guests at the table |
+| D9 | Seating-request spam / fake "I'm seated" alerts | M | One request per 2 min per table, 10-min auto-expiry, configurable strike budget (D-24), standing visible to staff, approvals staff-audited (D-23); blocks never affect other guests at the table |
+| D10 | One abusive device on the venue WiFi throttling the whole restaurant | H | Venue traffic is never IP-keyed: seating budgets, activation lockout and IP throttles are keyed by `tableId` + device/session for addresses inside `venueIpRanges` (D-25). Regression test: 50 tables, one address, zero IP budgets |
 
 ### 4.6 Elevation of privilege
 
@@ -256,6 +258,18 @@ Automated in CI: SAST (CodeQL/Semgrep), secret scan (gitleaks), dependency scan 
 
 Required test suites: authorization matrix (role × endpoint × ownership), IDOR probes on every id-bearing route, SQLi/XSS payload corpus against every input, CSRF, rate-limit and lockout behaviour, webhook forgery/replay/amount-tamper, race-condition double-pay, EICAR upload, log-scrub. Details and exit criteria in [security-checklist.md](security-checklist.md).
 
+**Venue-traffic invariants (blocking, `@security`).** Specified in [test-cases/venue-traffic.md](test-cases/venue-traffic.md) and required before launch:
+
+| ID | Assertion |
+|---|---|
+| V1 | 50 distinct tables on one venue address all create seating requests — **zero** `IP_ADDRESS` budget rows exist |
+| V2 | A device that burns its strikes at one table is blocked; the other 49 tables on the same address are unaffected |
+| V3 | Off-site requests keep per-IP keying and cannot dodge a block by rotating `X-Device-Id` |
+| V4 | Venue requests rank above older off-site ones and off-site rows are labelled |
+| V5 | A forged `X-Forwarded-For` from an untrusted peer is ignored and never yields venue treatment |
+| V6 | Activation lockout follows the same keying rules (device+table in-venue, per-IP off-site) |
+| V7 | Throttle bypass applies only to venue traffic; off-site still hits 429 with `Retry-After` |
+
 ## 15. Residual risks (cannot be fully closed)
 
 1. **QR sticker swap / phishing clone.** The full domain on the card, a verified-name header and look-alike monitoring reduce it, but a determined attacker who physically replaces a sticker can still send a guest to a convincing clone. Only guest vigilance and swift token revocation help; there is no technical way to authenticate a printed sticker.
@@ -278,7 +292,7 @@ Required test suites: authorization matrix (role × endpoint × ownership), IDOR
 | `security/` | `headers.ts`, `csp.ts`, `csrf.ts`, `logger.ts`, `crypto.ts`, `mfa.guard.ts`, `step-up.guard.ts`, `log-scrubber.ts` | headers, CSRF, redaction, crypto helpers, step-up |
 | `auth/` | `auth.service.ts`, `auth.tokens.ts`, `password.service.ts`, `throttle.ts` | login, rotation, reuse detection, throttling |
 | `sessions/` | `sessions.service.ts`, `activation.attempts.ts`, `pin.service.ts` | staff-open, PIN issue/verify, lockout/backoff |
-| `common/` | `guards/rbac.guard.ts`, `policy/*`, `validation/*`, `db-raw.ts`, `scope.guard.ts` | deny-by-default, DTO validation, raw-SQL gateway |
+| `common/` | `guards/rbac.guard.ts`, `policy/*`, `validation/*`, `db-raw.ts`, `scope.guard.ts`, `request-context.ts`, `traffic.classifier.ts` | deny-by-default, DTO validation, raw-SQL gateway, client-address resolution (D-26) and venue/off-site classification + key derivation (D-25) |
 | `payments/` | `adapters/*`, `webhook.verifier.ts`, `replay.store.ts`, `reconcile.job.ts`, `refunds.service.ts` | hosted checkout, verification, replay, reconciliation |
 | `billing/` | `billing.service.ts`, `discounts.service.ts` | server-side totals, locks, dual control |
 | `uploads/` | `image.processor.ts`, `clamav.client.ts`, `quarantine.ts` | magic bytes, re-encode, scanning |
