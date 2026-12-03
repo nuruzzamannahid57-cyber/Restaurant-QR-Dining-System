@@ -13,15 +13,15 @@ Currency: **BDT (৳)** · Languages: **English + বাংলা** · Status: *
 | [docs/security.md](docs/security.md) | STRIDE threat model, per-threat controls, OWASP Top 10 + ASVS L2 mapping, data classification, residual risks |
 | [docs/security-checklist.md](docs/security-checklist.md) | Pre-launch and recurring security gates, go-live blockers, vulnerability SLA |
 | [docs/deployment.md](docs/deployment.md) | Container hardening, secrets, DB roles, RPO/RTO backups, TLS/WAF, **venue network (guest WiFi VLAN split)**, retention jobs |
-| [docs/decisions.md](docs/decisions.md) | ADR log D-01…D-22 — activation model, lockout, MFA, payment integrity, uploads, audit chain, supply chain, privacy |
-| [apps/api/prisma/schema.prisma](apps/api/prisma/schema.prisma) | Prisma schema — 34 models, 25 enums, validated with the Prisma 6.19 schema validator |
+| [docs/decisions.md](docs/decisions.md) | ADR log D-01…D-23 — activation model, lockout, MFA, payment integrity, uploads, audit chain, supply chain, privacy, guest seating requests |
+| [apps/api/prisma/schema.prisma](apps/api/prisma/schema.prisma) | Prisma schema — 35 models, 26 enums, validated with the Prisma 6.19 schema validator |
 
 ## Stack
 
 - **Web:** Next.js (App Router) + React + Tailwind CSS, PWA (installable, offline menu/cart), `next-intl` for en/bn
 - **API:** NestJS + TypeScript, REST for mutations, Socket.IO for realtime
 - **Data:** PostgreSQL 16 + Prisma (migrations as a release step)
-- **Auth:** argon2id + TOTP MFA (mandatory for ADMIN/CASHIER, step-up on sensitive actions), pinned-algorithm JWT (10 min) + rotating refresh with reuse detection, `__Host-` cookies, CSRF double-submit, per-account/per-IP login throttling; RBAC `ADMIN`, `CASHIER`, `WAITER`, `KITCHEN`. Guests browse via the QR token, then a **staff-opened table** or a **6-digit per-seating code** (never printed) activates the session; carried by cookie *or* a hashed URL token
+- **Auth:** argon2id + TOTP MFA (mandatory for ADMIN/CASHIER, step-up on sensitive actions), pinned-algorithm JWT (10 min) + rotating refresh with reuse detection, `__Host-` cookies, CSRF double-submit, per-account/per-IP login throttling; RBAC `ADMIN`, `CASHIER`, `WAITER`, `KITCHEN`. Guests browse via the QR token, then a **staff-opened table** (including one-tap approval of the guest's "I'm seated" request) or a **6-digit per-seating code** (never printed) activates the session; carried by cookie *or* a hashed URL token
 - **Payments:** one aggregator (SSLCommerz *or* aamarPay) for card, bank and bKash/Nagad/Rocket — hosted checkout only (PCI **SAQ A**, no card data ever touches us); server-computed amounts, replay-proof webhooks, nightly reconciliation, MFA + dual control on refunds; cash with timeout + cashier confirm; mock adapter for local/test
 - **Email:** Nodemailer (SMTP / Resend) with PDF bills
 - **Deploy:** Docker Compose; Render / Railway / VPS behind HTTPS

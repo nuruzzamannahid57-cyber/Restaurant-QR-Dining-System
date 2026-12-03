@@ -50,6 +50,15 @@ enum ActivationOutcome {
   RATE_LIMITED
 }
 
+// Guest-initiated "I'm seated" request, approved by staff (ADR D-23).
+enum SeatingRequestStatus {
+  PENDING
+  APPROVED
+  DECLINED
+  EXPIRED
+  CANCELLED
+}
+
 // Upload pipeline state; only CLEAN assets are ever served (ADR D-13).
 enum UploadStatus {
   PENDING
@@ -241,6 +250,7 @@ model User {
   refundsApproved       Refund[]           @relation("RefundApprovedBy")
   refundsSecondApproved Refund[]           @relation("RefundSecondApprover")
   uploads               Upload[]           @relation("UploadUploadedBy")
+  seatingRequestsResolved SeatingRequest[] @relation("SeatingRequestResolvedBy")
 
   @@index([role, isActive])
   @@map("users")
@@ -340,6 +350,9 @@ model RestaurantSettings {
   allowStaffOpenTable        Boolean @default(true) @map("allow_staff_open_table")
   allowGuestPinActivation    Boolean @default(true) @map("allow_guest_pin_activation")
   pinTtlMinutes              Int     @default(15) @map("pin_ttl_minutes")
+  // "I'm seated" requests: cooldown per table and auto-expiry (ADR D-23).
+  seatingRequestCooldownSeconds Int  @default(120) @map("seating_request_cooldown_seconds")
+  seatingRequestTtlMinutes   Int     @default(10) @map("seating_request_ttl_minutes")
   activationMaxAttemptsPerIp Int     @default(10) @map("activation_max_attempts_per_ip")
   activationTableLockMinutes Int     @default(5) @map("activation_table_lock_minutes")
   activationBackoffBaseSeconds Int   @default(2) @map("activation_backoff_base_seconds")
@@ -402,6 +415,7 @@ model DiningTable {
   gamePlayers     GamePlayer[]
   coupons         Coupon[]
   activationAttempts ActivationAttempt[]
+  seatingRequests    SeatingRequest[]
 
   @@index([status])
   @@map("tables")
@@ -445,6 +459,7 @@ model TableSession {
   activationPinIssuedBy User? @relation("ActivationPinIssuedBy", fields: [activationPinIssuedById], references: [id], onDelete: SetNull)
   activatedBy           User? @relation("SessionActivatedBy", fields: [activatedById], references: [id], onDelete: SetNull)
   activationAttempts    ActivationAttempt[]
+  seatingRequests       SeatingRequest[]
 
   @@index([tableId, status])
   @@index([status, expiresAt])
@@ -495,6 +510,33 @@ model ActivationAttempt {
   @@index([ipHash, createdAt])
   @@index([deviceHash, createdAt])
   @@map("activation_attempts")
+}
+
+// Guest taps "I'm seated" → the waiter console shows a one-tap Approve that
+// creates the STAFF_OPEN session (ADR D-23). Rate-limited per table and
+// auto-expired so a stale request never blocks a real party.
+model SeatingRequest {
+  id                String               @id @default(uuid()) @db.Uuid
+  tableId           String               @map("table_id") @db.Uuid
+  sessionId         String?              @map("session_id") @db.Uuid
+  status            SeatingRequestStatus @default(PENDING)
+  partySize         Int?                 @map("party_size")
+  note              String?
+  ipHash            String?              @map("ip_hash")
+  deviceFingerprint String?              @map("device_fingerprint")
+  resolvedById      String?              @map("resolved_by_id") @db.Uuid
+  resolvedAt        DateTime?            @map("resolved_at")
+  expiresAt         DateTime             @map("expires_at")
+  createdAt         DateTime             @default(now()) @map("created_at")
+
+  table      DiningTable   @relation(fields: [tableId], references: [id], onDelete: Cascade)
+  session    TableSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  resolvedBy User?         @relation("SeatingRequestResolvedBy", fields: [resolvedById], references: [id], onDelete: SetNull)
+
+  // Cooldown + waiter-console queue lookups.
+  @@index([tableId, createdAt])
+  @@index([status, expiresAt])
+  @@map("seating_requests")
 }
 
 // ───────────────────────────── Menu ─────────────────────────────
