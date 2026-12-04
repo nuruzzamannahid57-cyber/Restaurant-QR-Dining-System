@@ -14,10 +14,6 @@ permissions:
 
 env:
   NODE_VERSION: '22.11.0'
-  # Deterministic, non-secret values so the config schema validates in CI. They
-  # are generated per run; nothing here is a credential.
-  JWT_SECRET: ci-${{ github.run_id }}-jwt-token-value-not-for-production
-  MFA_ENCRYPTION_KEY: ${{ secrets.CI_MFA_KEY || 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' }}
   BREACH_CHECK_ENABLED: 'false'
   LOG_LEVEL: silent
 
@@ -35,6 +31,10 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run build -w @qrdining/shared
+      - name: Generate throwaway secrets for this run
+        run: |
+          echo "JWT_SECRET=$(openssl rand -base64 36)" >> "$GITHUB_ENV"
+          echo "MFA_ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
       - name: Lint (bans raw SQL, eval, child_process, inline HTML)
         run: npm run lint
       - name: Typecheck
@@ -70,6 +70,10 @@ jobs:
       DATABASE_URL: postgresql://qrdining:ci-only-password@localhost:5432/qrdining?schema=public
       ARGON2_MEMORY_KIB: '47104'
       ARGON2_TIME_COST: '3'
+      COOKIE_SECURE: 'true'
+      HSTS_ENABLED: 'true'
+      CORS_ORIGINS: https://console.ci.invalid
+      TRUSTED_PROXY_CIDRS: 127.0.0.1/32,10.0.0.0/8
     steps:
       - uses: actions/checkout@v4
         with:
@@ -80,11 +84,21 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run build -w @qrdining/shared
+      - name: Generate throwaway secrets for this run
+        run: |
+          echo "JWT_SECRET=$(openssl rand -base64 36)" >> "$GITHUB_ENV"
+          echo "MFA_ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
       - name: Generate Prisma client
         run: npx prisma generate --schema apps/api/prisma/schema.prisma
       - name: Apply the migration SQL
         run: npx prisma migrate deploy --schema apps/api/prisma/schema.prisma
+      - name: Build the API
+        run: npm run build -w @qrdining/api
       - name: Seed
+        env:
+          # The seed refuses to touch a production database unless this is set;
+          # here the "production" database is a throwaway CI container.
+          SEED_ALLOW_PRODUCTION: 'true'
         run: npm run db:seed
       - name: Boot the API against PostgreSQL and probe readiness
         run: |
