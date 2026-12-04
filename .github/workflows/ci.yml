@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '22.11.0'
+  # Deterministic, non-secret values so the config schema validates in CI. They
+  # are generated per run; nothing here is a credential.
+  JWT_SECRET: ci-${{ github.run_id }}-jwt-token-value-not-for-production
+  MFA_ENCRYPTION_KEY: ${{ secrets.CI_MFA_KEY || 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' }}
+  BREACH_CHECK_ENABLED: 'false'
+  LOG_LEVEL: silent
+
+jobs:
+  quality:
+    name: lint · typecheck · unit + e2e (memory driver)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build -w @qrdining/shared
+      - name: Lint (bans raw SQL, eval, child_process, inline HTML)
+        run: npm run lint
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Tests
+        run: npm run test -w @qrdining/api -- --coverage
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-coverage
+          path: apps/api/coverage
+          if-no-files-found: ignore
+          retention-days: 7
+
+  database:
+    name: migrations · seed (PostgreSQL 16)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16.4-alpine
+        env:
+          POSTGRES_USER: qrdining
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: qrdining
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U qrdining -d qrdining"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      NODE_ENV: production
+      PERSISTENCE: prisma
+      DATABASE_URL: postgresql://qrdining:ci-only-password@localhost:5432/qrdining?schema=public
+      ARGON2_MEMORY_KIB: '47104'
+      ARGON2_TIME_COST: '3'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build -w @qrdining/shared
+      - name: Generate Prisma client
+        run: npx prisma generate --schema apps/api/prisma/schema.prisma
+      - name: Apply the migration SQL
+        run: npx prisma migrate deploy --schema apps/api/prisma/schema.prisma
+      - name: Seed
+        run: npm run db:seed
+      - name: Boot the API against PostgreSQL and probe readiness
+        run: |
+          node apps/api/dist/main.js & API_PID=$!
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/health/ready > /tmp/ready.json; then break; fi
+            sleep 1
+          done
+          cat /tmp/ready.json
+          grep -q '"driver":"prisma"' /tmp/ready.json
+          kill "$API_PID"
+      - name: Schema/migration drift report (advisory until the next `migrate dev`)
+        continue-on-error: true
+        run: |
+          npx prisma migrate diff \
+            --from-migrations apps/api/prisma/migrations \
+            --to-schema-datamodel apps/api/prisma/schema.prisma \
+            --shadow-database-url "postgresql://qrdining:ci-only-password@localhost:5432/qrdining_shadow?schema=public" \
+            --exit-code

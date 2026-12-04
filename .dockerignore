@@ -1,0 +1,15 @@
+**/node_modules
+**/dist
+**/coverage
+**/*.tsbuildinfo
+.git
+.gitignore
+.github
+.arena
+.env
+.env.*
+!.env.example
+*.md
+!README.md
+docs
+apps/web

@@ -1,0 +1,63 @@
+# Local stack: PostgreSQL 16 + the API image.
+#
+#   cp .env.example .env          # fill JWT_SECRET and MFA_ENCRYPTION_KEY
+#   docker compose up --build     # applies migrations, then starts the API
+#
+# The database is published on 5432 for `npm run db:studio`; in production it is
+# never exposed (docs/deployment.md).
+
+services:
+  db:
+    image: postgres:16.4-alpine
+    environment:
+      POSTGRES_USER: qrdining
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-locally}
+      POSTGRES_DB: qrdining
+    ports:
+      - '5432:5432'
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U qrdining -d qrdining']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    # The application connects with a least-privilege role created by
+    # prisma/migrations (see docs/deployment.md §3); this superuser account is
+    # only for local migration work.
+
+  migrate:
+    build:
+      context: .
+      target: build
+    command: ['npx', 'prisma', 'migrate', 'deploy', '--schema', 'apps/api/prisma/schema.prisma']
+    environment:
+      DATABASE_URL: postgresql://qrdining:${POSTGRES_PASSWORD:-change-me-locally}@db:5432/qrdining?schema=public
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    build:
+      context: .
+      target: runtime
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://qrdining:${POSTGRES_PASSWORD:-change-me-locally}@db:5432/qrdining?schema=public
+      PERSISTENCE: prisma
+    ports:
+      - '3000:3000'
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  db-data:
