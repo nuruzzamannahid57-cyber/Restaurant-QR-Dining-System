@@ -22,6 +22,9 @@ export interface TableRow {
   token: string;
   tokenIssuedAt: Date;
   tokenRevokedAt: Date | null;
+  /** Failed seating-PIN attempts for the current lock window (server-side only). */
+  activationFailCount: number;
+  activationLockedUntil: Date | null;
   status: TableStatus;
   isActive: boolean;
   createdAt: Date;

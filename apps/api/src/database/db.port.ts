@@ -66,7 +66,17 @@ export type TableCreateData = Omit<TableRow, 'id' | 'createdAt' | 'updatedAt' | 
   tokenIssuedAt?: Date;
 };
 export type TableUpdateData = Partial<
-  Pick<TableRow, 'label' | 'token' | 'tokenIssuedAt' | 'tokenRevokedAt' | 'status' | 'isActive'>
+  Pick<
+    TableRow,
+    | 'label'
+    | 'token'
+    | 'tokenIssuedAt'
+    | 'tokenRevokedAt'
+    | 'status'
+    | 'isActive'
+    | 'activationFailCount'
+    | 'activationLockedUntil'
+  >
 >;
 
 export type SessionCreateData = Omit<SessionRow, 'id'>;

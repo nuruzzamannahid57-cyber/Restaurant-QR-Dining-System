@@ -52,6 +52,30 @@ export const ERROR_CODES = {
   LAST_ADMIN: { status: 409, title: 'Conflict' },
   SELF_ACTION_FORBIDDEN: { status: 403, title: 'Forbidden' },
   SETTINGS_INVALID: { status: 422, title: 'Validation Failed' },
+
+  // ── floor, menu and ordering (step 4) ──────────────────────────────────
+  TABLE_NOT_FOUND: { status: 404, title: 'Not Found' },
+  TABLE_TOKEN_INVALID: { status: 404, title: 'Not Found' },
+  TABLE_OCCUPIED: { status: 409, title: 'Conflict' },
+  TABLE_HAS_OPEN_SESSION: { status: 409, title: 'Conflict' },
+  ACTIVATION_PIN_INVALID: { status: 401, title: 'Unauthorized' },
+  ACTIVATION_PIN_EXPIRED: { status: 401, title: 'Unauthorized' },
+  ACTIVATION_LOCKED: { status: 423, title: 'Locked' },
+  SESSION_REQUIRED: { status: 401, title: 'Unauthorized' },
+  SESSION_INVALID: { status: 401, title: 'Unauthorized' },
+  SESSION_CLOSED: { status: 409, title: 'Conflict' },
+  SEATING_REQUEST_DUPLICATE: { status: 409, title: 'Conflict' },
+  SEATING_REQUEST_NOT_PENDING: { status: 409, title: 'Conflict' },
+  MENU_ITEM_UNAVAILABLE: { status: 409, title: 'Conflict' },
+  MENU_CATEGORY_INVALID: { status: 422, title: 'Validation Failed' },
+  ADD_ON_UNAVAILABLE: { status: 409, title: 'Conflict' },
+  CART_EMPTY: { status: 422, title: 'Validation Failed' },
+  ORDER_INVALID_TRANSITION: { status: 409, title: 'Conflict' },
+  ORDER_NOT_EDITABLE: { status: 409, title: 'Conflict' },
+  WAITER_CALL_LIMITED: { status: 429, title: 'Too Many Requests' },
+  UPLOAD_INFECTED: { status: 422, title: 'Validation Failed' },
+  UPLOAD_REJECTED: { status: 422, title: 'Validation Failed' },
+  SCANNER_UNAVAILABLE: { status: 503, title: 'Service Unavailable' },
 } as const satisfies Record<string, ErrorDefinition>;
 
 export type ErrorCode = keyof typeof ERROR_CODES;

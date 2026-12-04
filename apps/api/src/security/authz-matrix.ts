@@ -28,6 +28,119 @@ export interface RouteRule {
 }
 
 export const AUTHORIZATION_MATRIX: readonly RouteRule[] = [
+
+  // ── floor: guest (step 4) ──────────────────────────────────────────────
+  { method: 'GET', path: '/t/:token', access: 'public', roles: [], rateLimit: 'guest.bootstrap' },
+  {
+    method: 'POST',
+    path: '/t/:token/activate',
+    access: 'public',
+    roles: [],
+    skipCsrf: true,
+    rateLimit: 'guest.activate',
+  },
+  {
+    method: 'POST',
+    path: '/t/:token/seating-request',
+    access: 'public',
+    roles: [],
+    skipCsrf: true,
+    rateLimit: 'guest.seating_request',
+  },
+  { method: 'GET', path: '/sessions/current', access: 'public', roles: [], rateLimit: 'guest.session_current' },
+
+  // ── floor: staff console (step 4) ──────────────────────────────────────
+  {
+    method: 'GET',
+    path: '/staff/tables',
+    access: 'staff',
+    roles: ['WAITER', 'CASHIER', 'ADMIN'],
+    rateLimit: 'staff.floor',
+  },
+  {
+    method: 'POST',
+    path: '/staff/tables/:id/open',
+    access: 'staff',
+    roles: ['WAITER', 'CASHIER', 'ADMIN'],
+    rateLimit: 'staff.session_open',
+  },
+  {
+    method: 'POST',
+    path: '/staff/tables/:id/activation-pin',
+    access: 'staff',
+    roles: ['WAITER', 'CASHIER', 'ADMIN'],
+    rateLimit: 'staff.pin_issue',
+  },
+  {
+    method: 'POST',
+    path: '/staff/tables/:id/close',
+    access: 'staff',
+    roles: ['WAITER', 'CASHIER', 'ADMIN'],
+    rateLimit: 'staff.session_close',
+  },
+  {
+    method: 'GET',
+    path: '/staff/seating-requests',
+    access: 'staff',
+    roles: ['WAITER', 'CASHIER', 'ADMIN'],
+    rateLimit: 'staff.seating_list',
+  },
+  {
+    method: 'POST',
+    path: '/staff/seating-requests/:id/approve',
+    access: 'staff',
+    roles: ['WAITER', 'CASHIER', 'ADMIN'],
+    rateLimit: 'staff.seating_approve',
+  },
+  {
+    method: 'POST',
+    path: '/staff/seating-requests/:id/decline',
+    access: 'staff',
+    roles: ['WAITER', 'CASHIER', 'ADMIN'],
+    rateLimit: 'staff.seating_decline',
+  },
+
+  // ── floor: administration (step 4) ─────────────────────────────────────
+  {
+    method: 'GET',
+    path: '/admin/tables',
+    access: 'staff',
+    roles: ['ADMIN'],
+    rateLimit: 'admin.tables.list',
+  },
+  {
+    method: 'POST',
+    path: '/admin/tables',
+    access: 'staff',
+    roles: ['ADMIN'],
+    stepUp: 'SETTINGS',
+    rateLimit: 'admin.tables.create',
+  },
+  {
+    method: 'PATCH',
+    path: '/admin/tables/:id',
+    access: 'staff',
+    roles: ['ADMIN'],
+    stepUp: 'SETTINGS',
+    rateLimit: 'admin.tables.update',
+  },
+  {
+    method: 'POST',
+    path: '/admin/tables/:id/rotate-token',
+    access: 'staff',
+    roles: ['ADMIN'],
+    stepUp: 'TOKEN_ROTATION',
+    rateLimit: 'admin.tables.rotate',
+  },
+  {
+    method: 'POST',
+    path: '/admin/tables/:id/revoke-token',
+    access: 'staff',
+    roles: ['ADMIN'],
+    stepUp: 'TOKEN_ROTATION',
+    rateLimit: 'admin.tables.revoke',
+  },
+
   // ── health ─────────────────────────────────────────────────────────────
   { method: 'GET', path: '/health/live', access: 'public', roles: [], rateLimit: 'none' },
   { method: 'GET', path: '/health/ready', access: 'public', roles: [], rateLimit: 'none' },

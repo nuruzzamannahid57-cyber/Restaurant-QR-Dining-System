@@ -6,7 +6,14 @@
  * trail read the same history. Cancellation is allowed from any non-terminal
  * state; nothing leaves SERVED or CANCELLED.
  */
-export const ORDER_STATUSES = ['PLACED', 'ACCEPTED', 'COOKING', 'READY', 'SERVED', 'CANCELLED'] as const;
+export const ORDER_STATUSES = [
+  'PLACED',
+  'ACCEPTED',
+  'COOKING',
+  'READY',
+  'SERVED',
+  'CANCELLED',
+] as const;
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
 export const ORDER_TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> = {
