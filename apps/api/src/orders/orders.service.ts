@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { OrderStatus, canTransition, estimateMinutes } from '@qrdining/shared';
+import { OrderStatus, canTransition, estimateMinutes, fromPaisa, toPaisa } from '@qrdining/shared';
 import { AuditService } from '../audit/audit.service';
 import { ApiError } from '../common/problem';
 import { DB } from '../database/database.module';
@@ -380,12 +380,13 @@ export class OrdersService {
   }
 
   toGuestView(order: OrderWithItems): GuestOrderView {
-    const total = order.items.reduce((sum, item) => {
-      const addOnTotal = item.addOns.reduce(
-        (addOnSum, addOn) => addOnSum + Number(addOn.unitPrice) * addOn.quantity,
+    // Integer paisa throughout: 0.10 + 0.20 is 30 paisa here, and never 0.30000000000000004.
+    const totalPaisa = order.items.reduce((sum, item) => {
+      const addOnPaisa = item.addOns.reduce(
+        (addOnSum, addOn) => addOnSum + toPaisa(addOn.unitPrice) * addOn.quantity,
         0,
       );
-      return sum + (Number(item.unitPrice) + addOnTotal) * item.quantity;
+      return sum + (toPaisa(item.unitPrice) + addOnPaisa) * item.quantity;
     }, 0);
 
     return {
@@ -397,7 +398,7 @@ export class OrdersService {
       estimatedMinutes: order.estimatedMinutes,
       estimatedReadyAt: order.estimatedReadyAt?.toISOString() ?? null,
       notes: order.notes,
-      total: total.toFixed(2),
+      total: fromPaisa(totalPaisa),
       items: order.items.map((item) => ({
         id: item.id,
         menuItemId: item.menuItemId,

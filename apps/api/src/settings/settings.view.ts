@@ -53,7 +53,12 @@ export function toSettingsView(row: SettingsRow): SettingsView {
     email: row.email,
     logoUrl: row.logoUrl,
     currency: row.currency,
+    // A *rate*, not an amount: the settings screen needs a number to edit, and it
+    // is never used in arithmetic on money. The lint rule that bans Number() on
+    // money fields is disabled here on purpose, with this comment as the reason.
+    // eslint-disable-next-line no-restricted-syntax
     vatPercent: Number(row.vatPercent),
+    // eslint-disable-next-line no-restricted-syntax
     serviceChargePercent: Number(row.serviceChargePercent),
     wifiSsid: row.wifiSsid,
     wifiPassword: row.wifiPassword,

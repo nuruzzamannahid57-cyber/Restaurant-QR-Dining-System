@@ -65,6 +65,45 @@ export default tseslint.config(
           selector: "CallExpression[callee.name='eval']",
           message: 'eval() is never acceptable in a request path.',
         },
+        // ── money must never touch a float (D-31) ───────────────────────
+        ...[
+          'price',
+          'amount',
+          'total',
+          'subtotal',
+          'vat',
+          'vatPercent',
+          'serviceCharge',
+          'serviceChargePercent',
+          'discount',
+          'refund',
+          'paisa',
+          'unitPrice',
+          'billTotal',
+          'cashReceived',
+          'changeDue',
+        ].flatMap((field) => [
+          {
+            selector: `CallExpression[callee.name='Number'][arguments.0.name=/${field}/i]`,
+            message:
+              'Money is a decimal string; use toPaisa()/fromPaisa() from @qrdining/shared (D-31).',
+          },
+          {
+            selector: `CallExpression[callee.name='Number'][arguments.0.property.name=/${field}/i]`,
+            message:
+              'Money is a decimal string; use toPaisa()/fromPaisa() from @qrdining/shared (D-31).',
+          },
+          {
+            selector: `CallExpression[callee.name=/^(parseFloat|parseInt)$/][arguments.0.name=/${field}/i]`,
+            message:
+              'Money is a decimal string; use toPaisa()/fromPaisa() from @qrdining/shared (D-31).',
+          },
+          {
+            selector: `CallExpression[callee.name=/^(parseFloat|parseInt)$/][arguments.0.property.name=/${field}/i]`,
+            message:
+              'Money is a decimal string; use toPaisa()/fromPaisa() from @qrdining/shared (D-31).',
+          },
+        ]),
       ],
       'no-restricted-imports': [
         'error',

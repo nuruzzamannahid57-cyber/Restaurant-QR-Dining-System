@@ -1,4 +1,4 @@
-# Local stack: PostgreSQL 16 + the API image.
+# Local stack: PostgreSQL 16 + ClamAV + the API image.
 #
 #   cp .env.example .env          # fill JWT_SECRET and MFA_ENCRYPTION_KEY
 #   docker compose up --build     # applies migrations, then starts the API
@@ -26,6 +26,22 @@ services:
     # prisma/migrations (see docs/deployment.md §3); this superuser account is
     # only for local migration work.
 
+  # Antivirus for menu images (B7). Loading signatures takes 30–90 s on a cold
+  # volume, hence the generous start_period. Uploads fail *closed* when clamd is
+  # unreachable, so the API waits for it instead of starting without a scanner.
+  clamav:
+    image: clamav/clamav:1.4
+    environment:
+      CLAMAV_NO_MILTERD: 'true'
+    volumes:
+      - clamav-data:/var/lib/clamav
+    healthcheck:
+      test: ['CMD-SHELL', 'clamdcheck.sh']
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 180s
+
   migrate:
     build:
       context: .
@@ -46,14 +62,25 @@ services:
     environment:
       DATABASE_URL: postgresql://qrdining:${POSTGRES_PASSWORD:-change-me-locally}@db:5432/qrdining?schema=public
       PERSISTENCE: prisma
+      # clamd speaks INSTREAM on 3310; the API scans the re-encoded bytes before
+      # any file is stored or served.
+      CLAMAV_HOST: clamav
+      CLAMAV_PORT: '3310'
+      UPLOAD_DIR: /var/lib/qrdining/uploads
     ports:
       - '3000:3000'
     depends_on:
       migrate:
         condition: service_completed_successfully
+      clamav:
+        condition: service_healthy
     read_only: true
     tmpfs:
       - /tmp
+    volumes:
+      # A named volume, not a bind mount: the image runs read-only and the API
+      # user needs a writable directory for accepted images only.
+      - uploads:/var/lib/qrdining/uploads
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -61,3 +88,5 @@ services:
 
 volumes:
   db-data:
+  clamav-data:
+  uploads:

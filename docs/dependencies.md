@@ -112,12 +112,30 @@ trailing comment. A tag (`@v4`) is a movable pointer: whoever can retag or compr
 action's repository can change what runs in our pipeline without touching our code. A SHA
 cannot be moved.
 
-| Action                                   | Pin                                        | Comment                   |
-| ---------------------------------------- | ------------------------------------------ | ------------------------- |
-| `actions/checkout`                       | `11d5960a326750d5838078e36cf38b85af677262` | v4.4.0                    |
-| `actions/setup-node`                     | `49933ea5288caeca8642d1e84afbd3f7d6820020` | v4.4.0                    |
-| `actions/upload-artifact`                | `ea165f8d65b6e75b540449e92b4886f43607fa02` | v4.6.2                    |
-| `github/codeql-action/init` + `/analyze` | `e0e3dcbcfb87d699a50135fa81515a2f98d6cb3a` | v3.39.5 (both must match) |
+| Action                                  | Pinned SHA                                 | Version | Re-verify with                                                              |
+| --------------------------------------- | ------------------------------------------ | ------- | --------------------------------------------------------------------------- |
+| `actions/checkout`                      | `11d5960a326750d5838078e36cf38b85af677262` | v4.4.0  | `git ls-remote https://github.com/actions/checkout refs/tags/v4.4.0`        |
+| `actions/setup-node`                    | `49933ea5288caeca8642d1e84afbd3f7d6820020` | v4.4.0  | `git ls-remote https://github.com/actions/setup-node refs/tags/v4.4.0`      |
+| `actions/upload-artifact`               | `ea165f8d65b6e75b540449e92b4886f43607fa02` | v4.6.2  | `git ls-remote https://github.com/actions/upload-artifact refs/tags/v4.6.2` |
+| `github/codeql-action/init` + `analyze` | `e0e3dcbcfb87d699a50135fa81515a2f98d6cb3a` | v3.39.5 | `git ls-remote https://github.com/github/codeql-action refs/tags/v3.39.5`   |
+
+Each command prints `<sha>\t<ref>`; the left-hand SHA must equal the pin. Both
+CodeQL steps must point at the **same** SHA — CodeQL refuses a run whose `init` and
+`analyze` versions differ.
+
+Verify all four in one go (any mismatch is visible immediately):
+
+```bash
+for spec in actions/checkout@v4.4.0 actions/setup-node@v4.4.0 \
+            actions/upload-artifact@v4.6.2 github/codeql-action@v3.39.5; do
+  repo="${spec%@*}" tag="${spec#*@}"
+  printf '%-30s %s\n' "$repo@$tag" "$(git ls-remote "https://github.com/$repo" "refs/tags/$tag" | cut -f1)"
+done
+```
+
+Container images used by CI are pinned by tag, not digest (`semgrep/semgrep`,
+`aquasec/trivy:0.67.2`, `clamav/clamav:1.4`); moving them to digests is tracked in
+`docs/security-checklist.md`.
 
 Maintenance:
 

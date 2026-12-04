@@ -110,12 +110,13 @@ function toRowPatch(patch: SettingsPatch): Partial<Omit<SettingsRow, 'id' | 'upd
       if (address.bn !== undefined) data.addressBn = address.bn;
       continue;
     }
-    if (MONEY_KEYS.has(key)) {
-      data[key] = toMoneyString(Number(value));
-      continue;
-    }
-    if (PERCENT_KEYS.has(key)) {
-      data[key] = toMoneyString(Number(value));
+    // Both are decimal strings in the row: an amount and a rate are formatted the
+    // same way, and `toMoneyString` keeps "7.5" from becoming a float on the way in.
+    if (MONEY_KEYS.has(key) || PERCENT_KEYS.has(key)) {
+      if (typeof value !== 'string' && typeof value !== 'number') {
+        throw new ApiError('SETTINGS_INVALID', `${key} must be a decimal number.`);
+      }
+      data[key] = toMoneyString(value);
       continue;
     }
     data[key] = value;

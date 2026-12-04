@@ -50,6 +50,43 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # A real clamd, because a mock proves the wiring and not the wire format.
+  # ClamAV loads ~250 MB of signatures on first start, so this job is separate
+  # from the fast suite and has its own generous timeout.
+  clamav:
+    name: uploads · live ClamAV scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      clamav:
+        image: clamav/clamav:1.4
+        env:
+          CLAMAV_NO_MILTERD: 'true'
+        ports:
+          - 3310:3310
+        options: >-
+          --health-cmd "clamdcheck.sh"
+          --health-interval 15s
+          --health-timeout 10s
+          --health-retries 20
+          --health-start-period 240s
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install
+        run: npm ci --include=dev --ignore-scripts
+      - name: Build shared package
+        run: npm run build -w @qrdining/shared
+      - name: Upload e2e against a live clamd
+        env:
+          NODE_ENV: test
+          CLAMAV_HOST: 127.0.0.1
+          CLAMAV_PORT: '3310'
+        run: npm run test -w @qrdining/api -- --testPathPattern uploads-clamav
+
   database:
     name: migrations · seed (PostgreSQL 16)
     runs-on: ubuntu-latest

@@ -470,6 +470,61 @@ describe('orders: rounds, kitchen queue, statuses and waiter calls', () => {
     expect(limited.body.code).toBe('WAITER_CALL_LIMITED');
   });
 
+  it('ORD-10 a bill built from ৳0.10 and ৳0.20 lines totals exactly ৳0.50', async () => {
+    const cheap = await ctx.db.menuItems.create({
+      categoryId,
+      nameEn: 'Candy',
+      nameBn: 'ক্যান্ডি',
+      descriptionEn: null,
+      descriptionBn: null,
+      price: '0.10',
+      imageUrl: null,
+      prepTimeMinutes: 1,
+      station: 'MAIN',
+      isVeg: true,
+      availableFrom: null,
+      availableTo: null,
+      sortOrder: 5,
+    });
+    const gum = await ctx.db.menuItems.create({
+      categoryId,
+      nameEn: 'Gum',
+      nameBn: 'গাম',
+      descriptionEn: null,
+      descriptionBn: null,
+      price: '0.20',
+      imageUrl: null,
+      prepTimeMinutes: 1,
+      station: 'MAIN',
+      isVeg: true,
+      availableFrom: null,
+      availableTo: null,
+      sortOrder: 6,
+    });
+
+    const { token } = await seat();
+    const placed = await request(ctx.server)
+      .post('/orders')
+      .set('X-Table-Session', token)
+      .set('X-Forwarded-For', '198.51.100.210')
+      .send({
+        items: [
+          { menuItemId: cheap.id, quantity: 3 },
+          { menuItemId: gum.id, quantity: 1 },
+        ],
+      })
+      .expect(201);
+
+    // 3 × 0.10 + 1 × 0.20: 0.6000000000000001 with floats, 0.50 with paisa.
+    expect(placed.body.total).toBe('0.50');
+
+    const reread = await request(ctx.server)
+      .get(`/orders/${placed.body.id}`)
+      .set('X-Table-Session', token)
+      .expect(200);
+    expect(reread.body.total).toBe('0.50');
+  });
+
   it('ORD-09 business dates follow the venue clock, not UTC', () => {
     // 2026-03-14T20:00Z is already 02:00 on the 15th in Dhaka.
     expect(businessDateFor(new Date('2026-03-14T20:00:00.000Z')).toISOString()).toBe(

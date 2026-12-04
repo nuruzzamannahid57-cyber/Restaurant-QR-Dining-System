@@ -229,3 +229,22 @@ log field.
 6. Set `venueIpRanges` to the restaurant's public CIDR (admin → settings) and confirm a login from the venue network does not count against the off-site ceiling.
 7. Point the platform healthcheck at `/health/ready` and the log drain at stdout.
 8. Run the audit verification endpoint once; archive the result with the deploy record.
+
+## ClamAV
+
+Menu images are scanned before they are stored or served, and the API fails
+**closed** when the scanner is unreachable (`503 SCANNER_UNAVAILABLE`) — a
+deployment that forgets ClamAV cannot publish unscanned files.
+
+- **Local**: `docker compose up` starts `clamav/clamav:1.4` and passes
+  `CLAMAV_HOST=clamav`, `CLAMAV_PORT=3310`, `UPLOAD_DIR=/var/lib/qrdining/uploads`
+  to the API over a named volume. Signature loading takes 30–90 s on a cold
+  `clamav-data` volume, so the first uploads may 503 until the health check passes.
+- **Production**: run clamd on the same private network (or as a sidecar) and set
+  `CLAMAV_HOST` / `CLAMAV_PORT`. Do **not** publish port 3310 — clamd is
+  unauthenticated by design and must only be reachable from the API.
+- **Signature freshness**: `clamav/clamav` runs freshclam on start; on a long-lived
+  host run `freshclam` from cron hourly. A stale database is a detection gap, not
+  an outage, so alert on it rather than blocking uploads.
+- **Verification**: `docker compose exec clamav clamdcheck.sh`, and the CI job
+  `uploads · live ClamAV scan` runs the real INSTREAM path on every push.
