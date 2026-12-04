@@ -154,18 +154,22 @@ jobs:
       - name: Decide the verdict from the report
         # A finding here must fail the job; an outage of the database or the
         # registry must not look like one. The JSON report is the discriminator.
+        env:
+          REPORT: ${{ runner.temp }}/trivy-out/trivy.json
         run: |
-          REPORT="${RUNNER_TEMP}/trivy-out/trivy.json"
-          node - <<JS
+          # Quoted heredoc on purpose: the script is full of `${...}` template
+          # literals, and an unquoted heredoc makes bash try to expand them.
+          node - <<'JS'
           process.on('uncaughtException', (error) => {
             console.log(`::error title=The Trivy verdict script crashed::${error.message}`);
             process.exit(1);
           });
           const fs = require('node:fs');
+          const report = process.env.REPORT;
           const log = fs.existsSync('/tmp/trivy.log') ? fs.readFileSync('/tmp/trivy.log', 'utf8') : '';
           const summary = process.env.GITHUB_STEP_SUMMARY;
 
-          if (!fs.existsSync('$REPORT')) {
+          if (!fs.existsSync(report)) {
             if (/failed to download vulnerability DB|DB error|unable to initialize/i.test(log)) {
               console.log('::warning title=Trivy vulnerability DB unavailable::The scan did not run (registry/DB outage), so this job proves nothing about the image. Re-run it before release.');
               process.exit(0);
@@ -174,16 +178,15 @@ jobs:
             process.exit(1);
           }
 
-          const report = JSON.parse(fs.readFileSync('$REPORT', 'utf8'));
-          console.log(
-            `::notice title=Trivy report read::${report.Results?.length ?? 0} target(s) in the report`,
-          );
+          const parsed = JSON.parse(fs.readFileSync(report, 'utf8'));
           const findings = [];
-          for (const result of report.Results ?? []) {
+          for (const result of parsed.Results ?? []) {
             for (const vuln of result.Vulnerabilities ?? []) {
               if (vuln.FixedVersion) findings.push({ target: result.Target, ...vuln });
             }
           }
+
+          console.log(`::notice title=Trivy report read::${parsed.Results?.length ?? 0} target(s), ${findings.length} finding(s) with a fix available`);
 
           if (findings.length === 0) {
             fs.appendFileSync(summary, '## Trivy: no HIGH/CRITICAL findings with a fix available\n');
@@ -198,7 +201,10 @@ jobs:
             );
           }
           const rows = findings
-            .map((f) => `| ${f.VulnerabilityID} | ${f.Severity} | ${f.PkgName} | ${f.InstalledVersion} | ${f.FixedVersion} | ${f.Target} |`)
+            .map(
+              (f) =>
+                `| ${f.VulnerabilityID} | ${f.Severity} | ${f.PkgName} | ${f.InstalledVersion} | ${f.FixedVersion} | ${f.Target} |`,
+            )
             .join('\n');
           fs.appendFileSync(
             summary,
@@ -206,7 +212,6 @@ jobs:
           );
           process.exit(1);
           JS
-        continue-on-error: false
       - name: Keep the scanner report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
