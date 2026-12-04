@@ -123,15 +123,19 @@ jobs:
           TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db
         run: |
           set +e
+          # `--output` is a path *inside* the scanner container, so the report has to
+          # be written to a mounted directory or it is discarded with the container.
+          mkdir -p "${RUNNER_TEMP}/trivy-out"
           docker run --rm \
             -v /var/run/docker.sock:/var/run/docker.sock \
             -v "${{ runner.temp }}/trivy-cache:/root/.cache/trivy" \
+            -v "${RUNNER_TEMP}/trivy-out:/out" \
             -e TRIVY_DB_REPOSITORY \
             aquasec/trivy:0.67.2 image \
             --severity HIGH,CRITICAL \
             --ignore-unfixed \
             --format json \
-            --output /tmp/trivy.json \
+            --output /out/trivy.json \
             --no-progress \
             --timeout 15m \
             qrdining-api:ci 2>&1 | tee /tmp/trivy.log
@@ -142,12 +146,13 @@ jobs:
         # A finding here must fail the job; an outage of the database or the
         # registry must not look like one. The JSON report is the discriminator.
         run: |
-          node - <<'JS'
+          REPORT="${RUNNER_TEMP}/trivy-out/trivy.json"
+          node - <<JS
           const fs = require('node:fs');
           const log = fs.existsSync('/tmp/trivy.log') ? fs.readFileSync('/tmp/trivy.log', 'utf8') : '';
           const summary = process.env.GITHUB_STEP_SUMMARY;
 
-          if (!fs.existsSync('/tmp/trivy.json')) {
+          if (!fs.existsSync('$REPORT')) {
             if (/failed to download vulnerability DB|DB error|unable to initialize/i.test(log)) {
               console.log('::warning title=Trivy vulnerability DB unavailable::The scan did not run (registry/DB outage), so this job proves nothing about the image. Re-run it before release.');
               process.exit(0);
@@ -156,7 +161,7 @@ jobs:
             process.exit(1);
           }
 
-          const report = JSON.parse(fs.readFileSync('/tmp/trivy.json', 'utf8'));
+          const report = JSON.parse(fs.readFileSync('$REPORT', 'utf8'));
           const findings = [];
           for (const result of report.Results ?? []) {
             for (const vuln of result.Vulnerabilities ?? []) {
@@ -189,7 +194,7 @@ jobs:
         with:
           name: trivy-report
           path: |
-            /tmp/trivy.json
+            ${{ runner.temp }}/trivy-out/trivy.json
             /tmp/trivy.log
           retention-days: 14
           if-no-files-found: ignore
