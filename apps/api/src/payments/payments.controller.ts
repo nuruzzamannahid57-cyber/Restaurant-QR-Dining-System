@@ -113,8 +113,11 @@ export class GuestPaymentsController {
     if (provider !== 'mock' && provider !== 'sslcommerz') {
       throw new ApiError('NOT_FOUND', 'Unknown provider.');
     }
-    const fields: Record<string, string> = {};
+    // A prototype-less map, and never a `__proto__`/`constructor` key: the field
+    // names here come from the request and are later used as lookup keys.
+    const fields = Object.create(null) as Record<string, string>;
     for (const [key, value] of Object.entries(body ?? {})) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
       if (value === null || value === undefined) continue;
       fields[key] = String(value);
     }

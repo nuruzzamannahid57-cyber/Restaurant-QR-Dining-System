@@ -417,6 +417,8 @@ export interface Db {
   uploads: {
     create(data: UploadCreateData): Promise<UploadRow>;
     byId(id: string): Promise<UploadRow | null>;
+    /** Delivery looks the file up by its storage key, which is what the URL carries. */
+    byStorageKey(storageKey: string): Promise<UploadRow | null>;
     update(id: string, patch: Partial<Omit<UploadRow, 'id' | 'createdAt'>>): Promise<UploadRow>;
   };
 

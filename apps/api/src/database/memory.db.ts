@@ -689,6 +689,12 @@ export class MemoryDb implements Db {
       return clone(row);
     },
     byId: async (id: string): Promise<UploadRow | null> => clone(this.uploadRows.get(id)),
+    byStorageKey: async (storageKey: string): Promise<UploadRow | null> => {
+      for (const row of this.uploadRows.values()) {
+        if (row.storageKey === storageKey) return clone(row);
+      }
+      return null;
+    },
     update: async (
       id: string,
       patch: Partial<Omit<UploadRow, 'id' | 'createdAt'>>,

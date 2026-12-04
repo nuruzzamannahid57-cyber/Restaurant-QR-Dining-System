@@ -633,6 +633,7 @@ export class PrismaDb implements Db {
   readonly uploadsApi = {
     create: (data: UploadCreateData) => this.client.upload.create({ data }) as Promise<UploadRow>,
     byId: (id: string) => this.client.upload.findUnique({ where: { id } }),
+    byStorageKey: (storageKey: string) => this.client.upload.findUnique({ where: { storageKey } }),
     update: (id: string, patch: Partial<Omit<UploadRow, 'id' | 'createdAt'>>) =>
       this.guard(() => this.client.upload.update({ where: { id }, data: patch })),
   };

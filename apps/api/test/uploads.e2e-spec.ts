@@ -115,6 +115,21 @@ describe('uploads: re-encode, scan, quarantine and delivery', () => {
     }
   });
 
+  it('UP-06 a storage id that is not a UUID cannot be used to read a path', async () => {
+    // UP-01 proves a real id is served. Here the id is attacker-shaped: it is
+    // rejected before any path is built, so no file outside the upload root can
+    // ever be addressed.
+    for (const bad of [
+      '..%2F..%2Fetc%2Fpasswd',
+      'not-a-uuid',
+      '00000000-0000-4000-8000-00000000000',
+      '..%2Fclean%2F..%2F..%2Fetc%2Fpasswd',
+    ]) {
+      const response = await request(ctx.server).get(`/media/${bad}`).expect(404);
+      expect(response.body.code).toBe('NOT_FOUND');
+    }
+  });
+
   it('UP-04 upload needs step-up and ADMIN', async () => {
     const noStepUp = await request(ctx.server)
       .post('/admin/uploads')

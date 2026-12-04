@@ -95,7 +95,9 @@ const MONEY_KEYS = new Set(['largeCashMfaThreshold', 'dualControlRefundThreshold
 const PERCENT_KEYS = new Set(['vatPercent', 'serviceChargePercent']);
 
 function toRowPatch(patch: SettingsPatch): Partial<Omit<SettingsRow, 'id' | 'updatedAt'>> {
-  const data: Record<string, unknown> = {};
+  // Prototype-less: keys come from the request body, and only keys that the
+  // schema already accepted are copied in below.
+  const data = Object.create(null) as Record<string, unknown>;
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) continue;
     if (key === 'name') {

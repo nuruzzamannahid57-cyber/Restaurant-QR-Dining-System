@@ -23,7 +23,8 @@ jobs:
       - uses: github/codeql-action/init@e0e3dcbcfb87d699a50135fa81515a2f98d6cb3a # v3.39.5
         with:
           languages: javascript-typescript
-          queries: security-extended
+          # Query suite and the single documented exclusion live in the config file.
+          config-file: .github/codeql/codeql-config.yml
       - uses: github/codeql-action/analyze@e0e3dcbcfb87d699a50135fa81515a2f98d6cb3a # v3.39.5
 
   semgrep:

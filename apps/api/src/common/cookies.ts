@@ -10,7 +10,9 @@ export interface CookieOptions {
 
 export function parseCookies(header: string | undefined): Record<string, string> {
   if (!header) return {};
-  const cookies: Record<string, string> = {};
+  // Prototype-less: these names come from a request header and are looked up by
+  // name later, so `__proto__` must not resolve to anything.
+  const cookies = Object.create(null) as Record<string, string>;
   for (const part of header.split(';')) {
     const separator = part.indexOf('=');
     if (separator <= 0) continue;

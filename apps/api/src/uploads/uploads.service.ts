@@ -123,9 +123,18 @@ export class UploadsService {
 
   /** Serves only CLEAN uploads; anything else is a 404, not a 403. */
   async readClean(storageId: string): Promise<Buffer> {
+    // The id arrives from the URL, so it is validated before it is ever used to
+    // build a path: a UUID has no separators, and a row we do not have is a 404
+    // whether or not a file happens to exist at that path.
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(storageId)) {
+      throw new ApiError('NOT_FOUND', 'No such image.');
+    }
+    // The URL carries the storage key, not the row id: look the row up by the key
+    // and require it to be CLEAN, so an id can never address a file we did not
+    // accept — quarantined or otherwise.
     const key = `clean/${storageId}.webp`;
-    const rows = await this.db.uploads.byId(storageId);
-    if (rows && rows.status !== 'CLEAN') throw new ApiError('NOT_FOUND', 'No such image.');
+    const row = await this.db.uploads.byStorageKey(key);
+    if (!row || row.status !== 'CLEAN') throw new ApiError('NOT_FOUND', 'No such image.');
     try {
       return await readFile(join(UploadsService.rootDir, key));
     } catch {
