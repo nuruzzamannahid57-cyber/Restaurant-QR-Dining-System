@@ -137,16 +137,14 @@ jobs:
           # `--output` is a path *inside* the scanner container, so the report has to
           # be written to a mounted directory or it is discarded with the container.
           mkdir -p "${RUNNER_TEMP}/trivy-out"
-          # Run as the runner's own uid: as root the cache lands root-owned and the
-          # post-job `actions/cache` save fails on it (tar exits 2), losing the
-          # database the next run was meant to reuse. The cache lives at /cache
-          # because a non-root scanner cannot write inside /root.
+          # The scanner needs the Docker socket to read the image, and the socket is
+          # root-only, so this container runs as root. Its cache therefore lands
+          # root-owned; the permissions are opened up below, or the post-job
+          # `actions/cache` save fails on it (tar exits 2) and the next run
+          # re-downloads the database it was supposed to reuse.
           docker run --rm \
-            --user "$(id -u):$(id -g)" \
-            -e HOME=/tmp \
-            -e TRIVY_CACHE_DIR=/cache \
             -v /var/run/docker.sock:/var/run/docker.sock \
-            -v "${{ runner.temp }}/trivy-cache:/cache" \
+            -v "${{ runner.temp }}/trivy-cache:/root/.cache/trivy" \
             -v "${RUNNER_TEMP}/trivy-out:/out" \
             -e TRIVY_DB_REPOSITORY \
             aquasec/trivy:0.67.2 image \
@@ -161,6 +159,7 @@ jobs:
           # Trivy exits non-zero both for findings *and* for its own failures, so the
           # verdict is decided by the report in the next step, not by this code.
           echo "trivy exit code: ${PIPESTATUS[0]}"
+          sudo chmod -R a+rX "${RUNNER_TEMP}/trivy-cache" || true
       - name: Decide the verdict from the report
         # A finding here must fail the job; an outage of the database or the
         # registry must not look like one. The JSON report is the discriminator.
