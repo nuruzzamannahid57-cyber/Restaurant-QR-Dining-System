@@ -1,0 +1,13 @@
+{
+  "name": "@qrdining/web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Guest PWA and staff consoles — scaffolded in step 5, placeholder until then",
+  "license": "UNLICENSED",
+  "scripts": {
+    "dev": "echo \"apps/web is a placeholder until step 5 — see apps/web/README.md\"",
+    "build": "echo \"apps/web is a placeholder until step 5\"",
+    "typecheck": "echo \"apps/web is a placeholder until step 5\"",
+    "test": "echo \"apps/web is a placeholder until step 5\""
+  }
+}

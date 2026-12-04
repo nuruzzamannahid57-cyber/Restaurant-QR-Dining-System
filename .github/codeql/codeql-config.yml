@@ -1,0 +1,19 @@
+# CodeQL configuration.
+#
+# One exclusion, and it is a protocol requirement rather than a preference:
+# SSLCommerz's IPN signature is MD5 over the sorted posted fields prefixed with the
+# store password. The provider's specification says MD5, the sandbox rejects
+# anything else, and it is *not* used to store or verify a user credential — staff
+# passwords are Argon2id, and the store password never reaches a log line. The
+# query cannot know that, so it is excluded by id; see docs/security-checklist.md
+# for the triage note and the compensating control (the signature is never trusted
+# as proof of amount — every settlement is re-confirmed against the validation API).
+name: qrdining-codeql
+queries:
+  - uses: security-extended
+query-filters:
+  - exclude:
+      id: js/insufficient-password-hash
+paths-ignore:
+  - '**/*.spec.ts'
+  - '**/test/**'

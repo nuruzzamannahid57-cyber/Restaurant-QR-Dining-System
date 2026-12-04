@@ -1,0 +1,23 @@
+{
+  "_source": "SSLCommerz validationserverAPI.php response (sandbox), trimmed to the fields the adapter reads.",
+  "status": "VALID",
+  "tran_date": "2026-01-01 12:00:00",
+  "tran_id": "qrd_4f2a9c1b_m0x1y2_8d3e5f7a9b1c2d4e",
+  "val_id": "2601011200012QkR8mZ4tYb",
+  "amount": "1000.00",
+  "store_amount": "970.87",
+  "currency": "BDT",
+  "bank_tran_id": "2601011200001A2B3C4D5E6F7G",
+  "card_type": "VISA-Dutch Bangla",
+  "card_no": "411111xxxxxx1111",
+  "card_issuer": "BRAC Bank",
+  "card_brand": "VISA",
+  "card_issuer_country": "Bangladesh",
+  "card_issuer_country_code": "BD",
+  "currency_type": "BDT",
+  "currency_amount": "1000.00",
+  "currency_rate": "1.0000",
+  "risk_level": "0",
+  "risk_title": "Safe",
+  "APIConnection": "Active"
+}

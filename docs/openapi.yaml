@@ -1,0 +1,3771 @@
+openapi: 3.1.0
+info:
+  title: Restaurant QR Dining System API
+  version: 0.1.0-draft
+  summary: Guest ordering, kitchen, waiter, cashier and admin APIs for a single-venue QR dining deployment.
+  description: |
+    **Scope.** REST for every state change; Socket.IO for notifications (see `docs/websocket-events.md`). Sockets never mutate state — they carry server-authored facts after a commit.
+
+    **Money.** All amounts are integer-free decimal strings in BDT (`"125.50"`), currency fixed by restaurant settings. Every amount is computed server-side from `order_items`; a client-supplied total is only compared and can never be charged.
+
+    **Identifiers.** UUIDv4 unless stated. Guest data is always scoped by the server-held session (`sessionId` + `tableId`), never by an id supplied in the body or query.
+
+    **Auth.**
+    * Staff: `Authorization: Bearer <access>` (10 min, alg-pinned) plus a rotating refresh cookie. State-changing cookie-authenticated requests require `X-CSRF-Token`.
+    * Guests: signed `__Host-qrsess` cookie **or** `X-Session-Token` (the `st` value from the session URL). Either authenticates the same session.
+    * Sensitive staff actions require a short-lived **step-up** token from `POST /auth/step-up` (`X-Step-Up-Token`).
+
+    **Errors.** RFC 9457 `application/problem+json` with `code` and `requestId`; validation failures add `errors[]`. No stack traces or internal identifiers.
+
+    **Pagination.** Cursor-based (`cursor`, `limit` ≤ 100). Analytics/audit endpoints also cap the date range.
+
+    **Rate limits.** Each operation declares `x-rate-limit` (`burst`/`window`/`scope`, plus `venue` where it differs). Exceeding it returns 429 with `Retry-After`. Limits are enforced in three tiers: edge (WAF), API (per IP/session/account/device) and per feature.
+
+    **Traffic classification (ADR D-25).** Every request is classified as **venue** or **off-site** by matching the resolved client address against `RestaurantSettings.venueIpRanges` (CIDR). Venue traffic is never throttled, struck or blocked by an **IP-keyed** control — the guest WiFi and staff VLAN share a handful of addresses, so an IP-keyed budget would let one abusive device throttle the whole restaurant. For venue traffic those controls are keyed by `tableId` + device id instead (`X-Device-Id`, a first-party random id the client stores locally), falling back to `tableId` alone when the client sends none. Off-site traffic keeps strict per-IP limits and the D-24 strike/block rules. Rate-limit `scope: device_table` means exactly this substitution, and `scope: account_ip` / `session_ip` mean an **account (or session) + address pair** — one account's failures can never throttle a colleague's login, and a whole venue behind one address is not treated as one credential.
+
+    **Proxy trust (ADR D-26).** The client address is taken from the connection peer unless that peer is inside a trusted proxy range (env `TRUSTED_PROXY_CIDRS`, never admin-editable); only then is `X-Forwarded-For` read, walking `trustedProxyHops` from the right and ignoring client-supplied left-hand entries. A forged `X-Forwarded-For` from an untrusted peer is ignored, and a forged one that claims a venue address gains nothing because venue classification is only ever used to *relax* IP-keyed limits, never to grant access.
+
+    **Idempotency.** Operations marked `x-idempotency: required` accept `Idempotency-Key`; replays with the same key and body return the original response, replays with a different body return 409 `IDEMPOTENCY_KEY_REUSED`.
+
+    **Audit.** Operations marked `x-audit` append to the hash-chained `audit_logs` (actor, action, before/after, requestId, IP).
+
+    **Extensions used.** `x-roles` (allowed roles, `guest` = active guest session), `x-rate-limit`, `x-idempotency`, `x-audit`, `x-mfa` (`none` | `step-up` | `enrolled`), `x-events` (socket events emitted after commit).
+  contact:
+    name: Security contact
+    url: https://qr.bhojondine.com/.well-known/security.txt
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+
+servers:
+  - url: https://qr.bhojondine.com/api
+    description: Production
+  - url: https://staging.qr.bhojondine.com/api
+    description: Staging (aggregator sandbox, no real money)
+
+security:
+  - staffBearer: []
+
+tags:
+  - name: Public
+    description: Unauthenticated bootstrap and health.
+  - name: Guest session
+    description: Browsing, seating requests, activation, session lifecycle.
+  - name: Menu
+    description: Public menu reads; admin menu writes.
+  - name: Orders
+    description: Multi-round ordering and the Placed→Served state machine.
+  - name: Kitchen
+    description: KDS queue and per-item transitions.
+  - name: Waiter calls
+    description: Rate-limited guest calls with ack/done.
+  - name: Seating
+    description: Staff approval of guest "I'm seated" requests, with per-IP strikes.
+  - name: Billing
+    description: Bill assembly, discounts, splitting, e-bill.
+  - name: Payments
+    description: Hosted-checkout initiation, webhooks, cash confirmation, refunds, reconciliation.
+  - name: Reviews
+    description: Post-payment moderated reviews.
+  - name: Games
+    description: Table-vs-table game rooms, moves, leaderboard.
+  - name: Floor
+    description: Staff table lifecycle and QR/PIN operations.
+  - name: Staff auth
+    description: Login, MFA, step-up, sessions, password.
+  - name: Admin — users
+    description: Staff accounts and roles.
+  - name: Admin — settings
+    description: Restaurant configuration.
+  - name: Admin — analytics
+    description: DoD/MoM/YoY reporting and exports.
+  - name: Admin — audit
+    description: Audit trail read and chain verification.
+  - name: Uploads
+    description: Hardened image upload pipeline.
+  - name: Health
+    description: Liveness and readiness.
+
+components:
+  securitySchemes:
+    staffBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access token from `POST /auth/login` (or `/auth/mfa/verify`). 10-minute expiry, HS256 pinned.
+    guestCookie:
+      type: apiKey
+      in: cookie
+      name: __Host-qrsess
+      description: Signed guest session cookie (HttpOnly, Secure, SameSite=Lax).
+    guestSessionToken:
+      type: apiKey
+      in: header
+      name: X-Session-Token
+      description: Hashed URL session bearer (`st`), for browsers that drop cookies.
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
+        pattern: '^[A-Za-z0-9_-]+$'
+      description: Client-generated UUID/ULID; unique per operation per session/account for 24 h.
+    StepUpToken:
+      name: X-Step-Up-Token
+      in: header
+      required: true
+      schema:
+        type: string
+      description: Token from `POST /auth/step-up`, valid 5 minutes for one sensitive action.
+    CsrfToken:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      schema:
+        type: string
+      description: Double-submit value matching the `csrf` cookie.
+    Cursor:
+      name: cursor
+      in: query
+      schema:
+        type: string
+      description: Opaque pagination cursor from the previous page.
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    DeviceId:
+      name: X-Device-Id
+      in: header
+      required: false
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9_-]{16,64}$'
+      description: |
+        First-party random id generated by the guest client and stored locally. Used **only** to key
+        venue-traffic budgets (device + table). It is not an authenticator, is not trusted for
+        authorization, and rotating it only resets that device's own seating budget.
+    TableToken:
+      name: token
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9_-]{22}$'
+      description: 128-bit per-table QR token.
+    UuidPath:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  headers:
+    RateLimitLimit:
+      schema: { type: integer }
+      description: Requests permitted in the current window.
+    RateLimitRemaining:
+      schema: { type: integer }
+    RateLimitReset:
+      schema: { type: integer }
+      description: Seconds until the window resets.
+    RetryAfter:
+      schema: { type: integer }
+      description: Seconds to wait before retrying.
+    RequestId:
+      schema: { type: string }
+      description: Correlates logs; echoed in error bodies.
+
+  responses:
+    Problem:
+      description: RFC 9457 problem details
+      headers:
+        X-Request-Id: { $ref: '#/components/headers/RequestId' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthorized:
+      description: Missing or invalid credentials
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          example:
+            type: https://errors.example.com/unauthorized
+            title: Unauthorized
+            status: 401
+            code: UNAUTHENTICATED
+            requestId: 6f1b0f7e-2f1a-4c1e-9d1f-2a5e9f0b7c11
+    Forbidden:
+      description: Authenticated but not permitted (role or ownership)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: Not found, or hidden because the caller does not own it
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Conflict:
+      description: State conflict (see `code`)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    ValidationFailed:
+      description: Request body/query failed validation
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          example:
+            type: https://errors.bhojondine.com/validation
+            title: Request validation failed
+            status: 422
+            code: VALIDATION_FAILED
+            requestId: 6f1b0f7e-2f1a-4c1e-9d1f-2a5e9f0b7c11
+            errors:
+              - pointer: /items/0/quantity
+                code: too_small
+                message: Quantity must be at least 1
+    RateLimited:
+      description: Rate limit exceeded
+      headers:
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+        RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }
+        RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' }
+        RateLimit-Reset: { $ref: '#/components/headers/RateLimitReset' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+          example:
+            type: https://errors.bhojondine.com/rate-limited
+            title: Too many requests
+            status: 429
+            code: RATE_LIMITED
+            detail: Try again in 42 seconds
+            requestId: 6f1b0f7e-2f1a-4c1e-9d1f-2a5e9f0b7c11
+
+  schemas:
+    Problem:
+      type: object
+      required: [type, title, status, code, requestId]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer, minimum: 400, maximum: 599 }
+        detail: { type: string }
+        instance: { type: string }
+        code:
+          type: string
+          description: Stable machine code (`AMOUNT_MISMATCH`, `PIN_EXPIRED`, `TABLE_ALREADY_OCCUPIED`, …)
+        requestId: { type: string, format: uuid }
+        errors:
+          type: array
+          items: { $ref: '#/components/schemas/FieldError' }
+
+    FieldError:
+      type: object
+      required: [pointer, code, message]
+      properties:
+        pointer: { type: string, description: JSON Pointer into the request }
+        code: { type: string }
+        message: { type: string }
+
+    Localized:
+      type: object
+      required: [en]
+      properties:
+        en: { type: string, maxLength: 200 }
+        bn: { type: string, maxLength: 200 }
+
+    Money:
+      type: string
+      pattern: '^\d{1,9}\.\d{2}$'
+      description: BDT amount with two decimals, e.g. "1250.00".
+      examples: ["1250.00"]
+
+    Pagination:
+      type: object
+      properties:
+        nextCursor: { type: [string, "null"] }
+        hasMore: { type: boolean }
+
+    StaffUser:
+      type: object
+      required: [id, email, name, role, isActive]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        name: { type: string }
+        role: { type: string, enum: [ADMIN, CASHIER, WAITER, KITCHEN] }
+        isActive: { type: boolean }
+        mfaEnabled: { type: boolean }
+        mfaRequired: { type: boolean, description: Always true for staff roles (ADR D-09). }
+        mfaGraceEndsAt: { type: [string, "null"], format: date-time }
+        lastLoginAt: { type: [string, "null"], format: date-time }
+        createdAt: { type: string, format: date-time }
+
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+        password: { type: string, minLength: 12, maxLength: 128 }
+
+    MfaChallenge:
+      type: object
+      required: [mfaRequired]
+      properties:
+        mfaRequired: { const: true }
+        challengeId:
+          type: string
+          description: Present when the account already has an authenticator; pass it to `POST /auth/mfa/verify`.
+        expiresAt: { type: string, format: date-time }
+        mfaEnrolmentRequired:
+          type: boolean
+          description: True while the account is inside its enrolment grace window — call `POST /auth/mfa/enroll` first.
+        mfaGraceEndsAt:
+          type: [string, "null"]
+          format: date-time
+          description: When the grace window closes and login starts failing closed (403 `MFA_ENROLMENT_REQUIRED`).
+
+    TokenPair:
+      type: object
+      required: [accessToken, expiresIn, user]
+      properties:
+        accessToken: { type: string }
+        expiresIn: { type: integer, description: Seconds (600) }
+        csrfToken: { type: string }
+        user: { $ref: '#/components/schemas/StaffUser' }
+        stepUpRequired: { type: boolean }
+
+    MfaVerifyRequest:
+      type: object
+      additionalProperties: false
+      required: [challengeId, code]
+      properties:
+        challengeId: { type: string }
+        code: { type: string, pattern: '^\d{6}$' }
+        rememberDevice: { type: boolean, default: false }
+
+    SeatingRequestCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        partySize: { type: integer, minimum: 1, maximum: 20 }
+        note:
+          type: string
+          maxLength: 200
+          description: Free text shown to staff and rendered as plain text.
+
+    SeatingRequest:
+      type: object
+      required: [id, tableId, tableNumber, status, createdAt, expiresAt]
+      properties:
+        id: { type: string, format: uuid }
+        tableId: { type: string, format: uuid }
+        tableNumber: { type: integer }
+        status: { type: string, enum: [PENDING, APPROVED, DECLINED, EXPIRED, CANCELLED] }
+        source:
+          type: string
+          enum: [VENUE, OFF_SITE]
+          description: VENUE when the address matched venueIpRanges; staff see these ranked first and marked on-site.
+        partySize: { type: [integer, "null"] }
+        note: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        resolvedAt: { type: [string, "null"], format: date-time }
+        resolvedBy:
+          type: [object, "null"]
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
+        standing:
+          type: [object, "null"]
+          description: Staff-only abuse standing for the key this request is counted against (ADR D-24/D-25).
+          properties:
+            keyType:
+              type: string
+              enum: [IP_ADDRESS, DEVICE_TABLE]
+              description: OFF_SITE requests count per IP; VENUE requests count per device+table.
+            fingerprint: { type: string, description: "First 8 chars of the HMAC; not reversible" }
+            declinedCount: { type: integer }
+            expiredCount: { type: integer }
+            approvedCount: { type: integer }
+            blockedUntil: { type: [string, "null"], format: date-time }
+
+    Session:
+      type: object
+      required: [id, tableId, tableNumber, status, origin, startedAt, expiresAt]
+      properties:
+        id: { type: string, format: uuid }
+        tableId: { type: string, format: uuid }
+        tableNumber: { type: integer }
+        status: { type: string, enum: [ACTIVE, CLOSED, EXPIRED] }
+        origin: { type: string, enum: [STAFF_OPEN, GUEST_PIN] }
+        startedAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        activatedAt: { type: [string, "null"], format: date-time }
+        clientToken: { type: string, description: Returned once; embed in the session URL as `st`. }
+        rounds: { type: integer }
+
+    TableBootstrap:
+      type: object
+      required: [table, restaurant, session]
+      properties:
+        table:
+          type: object
+          required: [id, number]
+          properties:
+            id: { type: string, format: uuid }
+            number: { type: integer }
+            label: { type: [string, "null"] }
+        restaurant:
+          type: object
+          required: [name, verifiedDomain]
+          properties:
+            name: { $ref: '#/components/schemas/Localized' }
+            logoUrl: { type: [string, "null"], format: uri }
+            verifiedDomain: { type: string, description: Shown in the header to defeat sticker-swap phishing. }
+            currency: { type: string, default: BDT }
+            wifi: { type: [object, "null"], properties: { ssid: { type: string }, security: { type: string } } }
+        session: { oneOf: [{ $ref: '#/components/schemas/Session' }, { type: "null" }] }
+        activation:
+          type: object
+          properties:
+            required: { type: boolean, description: True when the table needs STAFF_OPEN or a PIN. }
+            methods:
+              type: array
+              items: { type: string, enum: [STAFF_OPEN, PIN] }
+
+    ActivationRequest:
+      type: object
+      additionalProperties: false
+      required: [pin]
+      properties:
+        pin: { type: string, pattern: '^\d{6}$' }
+
+    Menu:
+      type: object
+      required: [categories, items, updatedAt]
+      properties:
+        categories: { type: array, items: { $ref: '#/components/schemas/Category' } }
+        items: { type: array, items: { $ref: '#/components/schemas/MenuItem' } }
+        updatedAt: { type: string, format: date-time }
+
+    Category:
+      type: object
+      required: [id, name, sortOrder]
+      properties:
+        id: { type: string, format: uuid }
+        name: { $ref: '#/components/schemas/Localized' }
+        description: { oneOf: [{ $ref: '#/components/schemas/Localized' }, { type: "null" }] }
+        imageUrl: { type: [string, "null"], format: uri }
+        sortOrder: { type: integer }
+
+    MenuItem:
+      type: object
+      required: [id, categoryId, name, price, isVeg, isAvailable]
+      properties:
+        id: { type: string, format: uuid }
+        categoryId: { type: string, format: uuid }
+        name: { $ref: '#/components/schemas/Localized' }
+        description: { oneOf: [{ $ref: '#/components/schemas/Localized' }, { type: "null" }] }
+        price: { $ref: '#/components/schemas/Money' }
+        imageUrl: { type: [string, "null"], format: uri }
+        prepTimeMinutes: { type: integer, minimum: 1, maximum: 180 }
+        station: { type: string, enum: [MAIN, GRILL, FRYER, DRINKS, DESSERT] }
+        isVeg: { type: boolean }
+        isAvailable: { type: boolean }
+        availableNow: { type: boolean, description: Availability × schedule window. }
+        spicyOptions: { type: array, items: { $ref: '#/components/schemas/SpicyOption' } }
+        addOns: { type: array, items: { $ref: '#/components/schemas/AddOn' } }
+        avgRating: { type: number, minimum: 0, maximum: 5 }
+        reviewCount: { type: integer }
+
+    SpicyOption:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string, format: uuid }
+        name: { $ref: '#/components/schemas/Localized' }
+        isDefault: { type: boolean }
+
+    AddOn:
+      type: object
+      required: [id, name, price]
+      properties:
+        id: { type: string, format: uuid }
+        name: { $ref: '#/components/schemas/Localized' }
+        price: { $ref: '#/components/schemas/Money' }
+        isAvailable: { type: boolean }
+
+    OrderItemInput:
+      type: object
+      additionalProperties: false
+      required: [menuItemId, quantity]
+      properties:
+        menuItemId: { type: string, format: uuid }
+        quantity: { type: integer, minimum: 1, maximum: 20 }
+        spicyOptionId: { type: [string, "null"], format: uuid }
+        addOnIds:
+          type: array
+          maxItems: 10
+          uniqueItems: true
+          items: { type: string, format: uuid }
+        specialNote: { type: [string, "null"], maxLength: 280 }
+
+    OrderCreate:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: { type: array, minItems: 1, maxItems: 30, items: { $ref: '#/components/schemas/OrderItemInput' } }
+        notes: { type: [string, "null"], maxLength: 500 }
+
+    OrderItem:
+      type: object
+      required: [id, menuItemId, name, unitPrice, quantity, status, lineTotal]
+      properties:
+        id: { type: string, format: uuid }
+        menuItemId: { type: string, format: uuid }
+        name: { $ref: '#/components/schemas/Localized' }
+        unitPrice: { $ref: '#/components/schemas/Money' }
+        quantity: { type: integer }
+        addOns:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { $ref: '#/components/schemas/Localized' }
+              unitPrice: { $ref: '#/components/schemas/Money' }
+              quantity: { type: integer }
+        spicyLabel: { type: [string, "null"] }
+        specialNote: { type: [string, "null"] }
+        status: { type: string, enum: [PLACED, ACCEPTED, COOKING, READY, SERVED, CANCELLED] }
+        estimatedMinutes: { type: [integer, "null"] }
+        estimatedReadyAt: { type: [string, "null"], format: date-time }
+        lineTotal: { $ref: '#/components/schemas/Money' }
+
+    Order:
+      type: object
+      required: [id, orderNumber, tableNumber, roundNumber, status, items, subtotal, placedAt]
+      properties:
+        id: { type: string, format: uuid }
+        orderNumber: { type: integer }
+        tableNumber: { type: integer }
+        sessionId: { type: string, format: uuid }
+        roundNumber: { type: integer }
+        status: { type: string, enum: [PLACED, ACCEPTED, COOKING, READY, SERVED, CANCELLED] }
+        items: { type: array, items: { $ref: '#/components/schemas/OrderItem' } }
+        subtotal: { $ref: '#/components/schemas/Money' }
+        notes: { type: [string, "null"] }
+        estimatedMinutes: { type: [integer, "null"] }
+        estimatedReadyAt: { type: [string, "null"], format: date-time }
+        placedAt: { type: string, format: date-time }
+        acceptedAt: { type: [string, "null"], format: date-time }
+        readyAt: { type: [string, "null"], format: date-time }
+        servedAt: { type: [string, "null"], format: date-time }
+
+    OrderStatusPatch:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { type: string, enum: [ACCEPTED, COOKING, READY, SERVED, CANCELLED] }
+        reason: { type: [string, "null"], maxLength: 280 }
+
+    OrderItemStatusPatch:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { type: string, enum: [ACCEPTED, COOKING, READY, SERVED, CANCELLED] }
+        reason: { type: [string, "null"], maxLength: 280 }
+
+    EtaPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        orderId: { type: string, format: uuid }
+        orderItemId: { type: string, format: uuid }
+        estimatedMinutes: { type: integer, minimum: 1, maximum: 240 }
+        note: { type: [string, "null"], maxLength: 200 }
+
+    WaiterCallCreate:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason: { type: string, enum: [WATER, HELP, BILL, OTHER] }
+        note: { type: [string, "null"], maxLength: 200 }
+
+    WaiterCall:
+      type: object
+      required: [id, tableNumber, reason, status, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        tableNumber: { type: integer }
+        sessionId: { type: string, format: uuid }
+        reason: { type: string, enum: [WATER, HELP, BILL, OTHER] }
+        note: { type: [string, "null"] }
+        status: { type: string, enum: [PENDING, ACKNOWLEDGED, DONE, CANCELLED] }
+        createdAt: { type: string, format: date-time }
+        acknowledgedAt: { type: [string, "null"], format: date-time }
+        doneAt: { type: [string, "null"], format: date-time }
+        ageSeconds: { type: integer }
+
+    Bill:
+      type: object
+      required: [id, status, subtotal, vatAmount, serviceChargeAmount, discountAmount, total, amountPaid, lines]
+      properties:
+        id: { type: string, format: uuid }
+        sessionId: { type: string, format: uuid }
+        tableNumber: { type: integer }
+        status: { type: string, enum: [OPEN, REQUESTED, PARTIALLY_PAID, PAID, VOID] }
+        lines:
+          type: array
+          items:
+            type: object
+            properties:
+              orderItemId: { type: string, format: uuid }
+              name: { $ref: '#/components/schemas/Localized' }
+              quantity: { type: integer }
+              unitPrice: { $ref: '#/components/schemas/Money' }
+              lineTotal: { $ref: '#/components/schemas/Money' }
+              orderNumber: { type: integer }
+        subtotal: { $ref: '#/components/schemas/Money' }
+        vatPercent: { type: number }
+        vatAmount: { $ref: '#/components/schemas/Money' }
+        serviceChargePercent: { type: number }
+        serviceChargeAmount: { $ref: '#/components/schemas/Money' }
+        discountAmount: { $ref: '#/components/schemas/Money' }
+        discountNote: { type: [string, "null"] }
+        total: { $ref: '#/components/schemas/Money' }
+        amountPaid: { $ref: '#/components/schemas/Money' }
+        payments:
+          type: array
+          items: { $ref: '#/components/schemas/Payment' }
+        requestedAt: { type: [string, "null"], format: date-time }
+        paidAt: { type: [string, "null"], format: date-time }
+
+    DiscountPatch:
+      type: object
+      additionalProperties: false
+      required: [amount, reason]
+      properties:
+        amount: { $ref: '#/components/schemas/Money' }
+        reason: { type: string, minLength: 3, maxLength: 200 }
+        secondApproverEmail:
+          type: [string, "null"]
+          format: email
+          description: Required when the discount exceeds `dualControlRefundThreshold`.
+
+    SplitRequest:
+      type: object
+      additionalProperties: false
+      required: [type]
+      oneOf:
+        - required: [type, shares]
+          properties:
+            type: { const: EQUAL }
+            shares: { type: integer, minimum: 2, maximum: 20 }
+        - required: [type, allocations]
+          properties:
+            type: { const: ITEMS }
+            allocations:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                required: [orderItemId, quantity]
+                properties:
+                  orderItemId: { type: string, format: uuid }
+                  quantity: { type: integer, minimum: 1 }
+
+    SplitPlan:
+      type: object
+      required: [billId, shares]
+      properties:
+        billId: { type: string, format: uuid }
+        shares:
+          type: array
+          items:
+            type: object
+            properties:
+              index: { type: integer }
+              amount: { $ref: '#/components/schemas/Money' }
+              itemIds: { type: array, items: { type: string, format: uuid } }
+
+    PaymentInitiate:
+      type: object
+      additionalProperties: false
+      required: [method, amount]
+      properties:
+        method: { type: string, enum: [BKASH, NAGAD, ROCKET, BANK, CARD, CASH] }
+        amount: { $ref: '#/components/schemas/Money' }
+        splitType: { type: string, enum: [NONE, ITEMS, EQUAL], default: NONE }
+        splitShareIndex: { type: [integer, "null"], minimum: 1 }
+        shareCount: { type: [integer, "null"], minimum: 2 }
+        returnUrl:
+          type: string
+          format: uri
+          description: Must match an allowlisted origin; ignored otherwise.
+
+    Payment:
+      type: object
+      required: [id, billId, method, gateway, status, amount, currency]
+      properties:
+        id: { type: string, format: uuid }
+        billId: { type: string, format: uuid }
+        method: { type: string, enum: [BKASH, NAGAD, ROCKET, BANK, CARD, CASH] }
+        gateway: { type: string, enum: [SSLCOMMERZ, AAMARPAY, MOCK, NONE] }
+        status: { type: string, enum: [INITIATED, PENDING, SUCCESS, FAILED, CANCELLED, REFUNDED] }
+        amount: { $ref: '#/components/schemas/Money' }
+        currency: { type: string }
+        checkoutUrl: { type: [string, "null"], format: uri }
+        expiresAt: { type: [string, "null"], format: date-time }
+        stepUpVerified: { type: boolean }
+        paidAt: { type: [string, "null"], format: date-time }
+        failureReason: { type: [string, "null"] }
+
+    CashPaymentCreate:
+      type: object
+      additionalProperties: false
+      required: [amount]
+      properties:
+        amount: { $ref: '#/components/schemas/Money' }
+
+    RefundCreate:
+      type: object
+      additionalProperties: false
+      required: [paymentId, amount, reason]
+      properties:
+        paymentId: { type: string, format: uuid }
+        amount: { $ref: '#/components/schemas/Money' }
+        reason: { type: string, minLength: 5, maxLength: 300 }
+
+    Refund:
+      type: object
+      required: [id, paymentId, amount, status, reason, requestedAt]
+      properties:
+        id: { type: string, format: uuid }
+        paymentId: { type: string, format: uuid }
+        billId: { type: string, format: uuid }
+        amount: { $ref: '#/components/schemas/Money' }
+        status: { type: string, enum: [REQUESTED, APPROVED, REJECTED, PROCESSED] }
+        reason: { type: string }
+        requestedBy: { type: object, properties: { id: { type: string, format: uuid }, name: { type: string } } }
+        approvedBy: { type: [object, "null"] }
+        secondApproverRequired: { type: boolean }
+        mfaVerified: { type: boolean }
+        requestedAt: { type: string, format: date-time }
+        processedAt: { type: [string, "null"], format: date-time }
+
+    ReconciliationRun:
+      type: object
+      required: [id, businessDate, provider, status, expectedAmount, settledAmount, mismatchCount]
+      properties:
+        id: { type: string, format: uuid }
+        businessDate: { type: string, format: date }
+        provider: { type: string, enum: [SSLCOMMERZ, AAMARPAY, MOCK] }
+        status: { type: string, enum: [RUNNING, MATCHED, MISMATCH, FAILED] }
+        expectedAmount: { $ref: '#/components/schemas/Money' }
+        settledAmount: { $ref: '#/components/schemas/Money' }
+        paymentCount: { type: integer }
+        mismatchCount: { type: integer }
+        details: { type: [object, "null"] }
+
+    ReviewCreate:
+      type: object
+      additionalProperties: false
+      required: [type, rating]
+      properties:
+        type: { type: string, enum: [DISH, RESTAURANT, STAFF] }
+        rating: { type: integer, minimum: 1, maximum: 5 }
+        comment: { type: [string, "null"], maxLength: 1000 }
+        menuItemId: { type: [string, "null"], format: uuid, description: Required for DISH. }
+        orderItemId: { type: [string, "null"], format: uuid, description: Required for DISH; proves the dish was ordered. }
+        staffId: { type: [string, "null"], format: uuid, description: Optional for STAFF. }
+        isAnonymous: { type: boolean, default: true }
+        displayName: { type: [string, "null"], maxLength: 40 }
+
+    Review:
+      type: object
+      required: [id, type, rating, status, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string, enum: [DISH, RESTAURANT, STAFF] }
+        rating: { type: integer }
+        comment: { type: [string, "null"] }
+        displayName: { type: [string, "null"] }
+        status: { type: string, enum: [PENDING, PUBLISHED, HIDDEN] }
+        menuItemId: { type: [string, "null"], format: uuid }
+        staffId: { type: [string, "null"], format: uuid }
+        createdAt: { type: string, format: date-time }
+
+    GameRoom:
+      type: object
+      required: [id, code, gameCode, status, players]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string, pattern: '^[A-Z0-9]{6}$' }
+        gameCode: { type: string, enum: [TICTACTOE, TRIVIA, RPS, MEMORY] }
+        status: { type: string, enum: [OPEN, IN_PROGRESS, FINISHED, CLOSED] }
+        hostTableNumber: { type: integer }
+        players:
+          type: array
+          items:
+            type: object
+            properties:
+              tableNumber: { type: integer }
+              score: { type: integer }
+              result: { type: string, enum: [NONE, WIN, LOSS, DRAW] }
+        state: { type: [object, "null"], description: Server-authoritative; mirrors the socket payload. }
+        createdAt: { type: string, format: date-time }
+
+    GameMoveInput:
+      type: object
+      additionalProperties: false
+      required: [roomCode, moveType]
+      properties:
+        roomCode: { type: string, pattern: '^[A-Z0-9]{6}$' }
+        moveType: { type: string, enum: [PLACE, ANSWER, THROW, FLIP, REACTION] }
+        payload:
+          type: object
+          description: 'Game-specific, validated server-side (e.g. {"cell": 4}).'
+          additionalProperties: false
+          properties:
+            cell: { type: integer, minimum: 0, maximum: 8 }
+            choice: { type: string, enum: [ROCK, PAPER, SCISSORS] }
+            answerIndex: { type: integer, minimum: 0, maximum: 3 }
+            cardIndex: { type: integer, minimum: 0, maximum: 15 }
+            emoji: { type: string, enum: ["👍", "😂", "🔥", "😮", "😢"] }
+
+    LeaderboardEntry:
+      type: object
+      required: [rank, tableNumber, points]
+      properties:
+        rank: { type: integer }
+        tableNumber: { type: integer }
+        points: { type: integer }
+        wins: { type: integer }
+        prizeCouponCode: { type: [string, "null"] }
+
+    FloorTable:
+      type: object
+      required: [id, number, status]
+      properties:
+        id: { type: string, format: uuid }
+        number: { type: integer }
+        label: { type: [string, "null"] }
+        status: { type: string, enum: [FREE, OCCUPIED, BOOKED, BILL_REQUESTED, PAYING] }
+        sessionId: { type: [string, "null"], format: uuid }
+        openSince: { type: [string, "null"], format: date-time }
+        openOrderValue: { $ref: '#/components/schemas/Money' }
+        pendingSeatingRequest: { type: boolean }
+        pendingWaiterCalls: { type: integer }
+        pinOutstanding: { type: boolean, description: An unused activation PIN is live. }
+
+    PinIssueResponse:
+      type: object
+      required: [tableNumber, pin, expiresAt]
+      properties:
+        tableNumber: { type: integer }
+        pin:
+          type: string
+          pattern: '^\d{6}$'
+          description: Shown once, on the staff console only. Never persisted in plaintext, never printed.
+        expiresAt: { type: string, format: date-time }
+        issuedBy: { type: string }
+
+    StaffUserCreate:
+      type: object
+      additionalProperties: false
+      required: [email, name, role, password]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+        name: { type: string, minLength: 2, maxLength: 120 }
+        phone: { type: [string, "null"], maxLength: 32 }
+        role: { type: string, enum: [ADMIN, CASHIER, WAITER, KITCHEN] }
+        password:
+          type: string
+          minLength: 12
+          maxLength: 128
+          description: Initial password, set by the administrator. Policy- and breach-checked; never emailed.
+
+    StaffUserPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        phone: { type: [string, "null"] }
+        role: { type: string, enum: [ADMIN, CASHIER, WAITER, KITCHEN] }
+        isActive: { type: boolean }
+
+    Settings:
+      type: object
+      required: [name, address, currency, vatPercent, serviceChargePercent, venueIpRanges, mfaEnrolmentGraceHours, updatedAt]
+      properties:
+        name: { $ref: '#/components/schemas/Localized' }
+        address:
+          type: object
+          properties:
+            en: { type: [string, "null"], maxLength: 300 }
+            bn: { type: [string, "null"], maxLength: 300 }
+        phone: { type: [string, "null"], maxLength: 32 }
+        email: { type: [string, "null"], format: email }
+        logoUrl: { type: [string, "null"], format: uri }
+        currency: { type: string, enum: [BDT] }
+        vatPercent: { type: number, minimum: 0, maximum: 30 }
+        serviceChargePercent: { type: number, minimum: 0, maximum: 30 }
+        wifiSsid: { type: [string, "null"] }
+        wifiPassword: { type: [string, "null"] }
+        wifiSecurity: { type: string, enum: [WPA, WPA2, WPA3, OPEN] }
+        wifiHidden: { type: boolean }
+        gamesEnabled: { type: boolean }
+        reviewsAutoPublish: { type: boolean, description: 'false means every review waits for moderation' }
+        sessionTtlMinutes: { type: integer, minimum: 30, maximum: 1440 }
+        bookingAutoReleaseMinutes: { type: integer, minimum: 1, maximum: 180 }
+        kitchenParallelSlots: { type: integer, minimum: 1, maximum: 20 }
+        allowStaffOpenTable: { type: boolean }
+        allowGuestPinActivation: { type: boolean }
+        pinTtlMinutes: { type: integer, minimum: 5, maximum: 60 }
+        seatingRequestCooldownSeconds: { type: integer, minimum: 30, maximum: 600 }
+        seatingRequestTtlMinutes: { type: integer, minimum: 2, maximum: 30 }
+        seatingRequestIpStrikeLimit: { type: integer, minimum: 1, maximum: 20 }
+        seatingRequestIpBlockMinutes: { type: integer, minimum: 0, maximum: 1440 }
+        venueIpRanges:
+          type: array
+          maxItems: 50
+          items: { type: string, pattern: '^\d{1,3}(\.\d{1,3}){3}/\d{1,2}$' }
+          description: CIDRs treated as venue traffic (never IP-blocked). Audited on change; `0.0.0.0/0` is refused.
+        trustedProxyHops: { type: integer, minimum: 0, maximum: 5 }
+        activationMaxAttemptsPerIp: { type: integer, minimum: 1, maximum: 50 }
+        activationTableLockMinutes: { type: integer, minimum: 1, maximum: 60 }
+        activationBackoffBaseSeconds: { type: integer, minimum: 1, maximum: 60 }
+        mfaEnrolmentGraceHours:
+          type: integer
+          minimum: 0
+          maximum: 168
+          description: |
+            How long a newly created (or MFA-reset) staff account may sign in with a password alone while it enrols TOTP.
+            0 means enrolment must be completed before the first session. Every staff role is subject to it (ADR D-09).
+        cashTimeoutMinutes: { type: integer, minimum: 2, maximum: 60 }
+        largeCashMfaThreshold: { $ref: '#/components/schemas/Money' }
+        dualControlRefundThreshold: { $ref: '#/components/schemas/Money' }
+        maxPaymentAttemptsPerSession: { type: integer, minimum: 1, maximum: 20 }
+        verifiedDomain: { type: [string, "null"] }
+        allowedPaymentHosts: { type: array, items: { type: string } }
+        adminIpAllowlist: { type: array, items: { type: string } }
+        sessionRetentionDays: { type: integer, minimum: 7, maximum: 3650 }
+        billEmailRetentionDays: { type: integer, minimum: 30, maximum: 3650 }
+        prepWindowDays: { type: integer, minimum: 1, maximum: 90 }
+        updatedAt: { type: string, format: date-time }
+
+    AnalyticsSummary:
+      type: object
+      required: [from, to, orders, revenue, aov, paymentSplit]
+      properties:
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+        orders: { type: integer }
+        revenue: { $ref: '#/components/schemas/Money' }
+        aov: { $ref: '#/components/schemas/Money' }
+        turnoverMinutes: { type: number }
+        comparison:
+          type: object
+          description: DoD/MoM/YoY deltas, each a signed percentage plus absolute change.
+          properties:
+            dod: { $ref: '#/components/schemas/Delta' }
+            mom: { $ref: '#/components/schemas/Delta' }
+            yoy: { $ref: '#/components/schemas/Delta' }
+        paymentSplit:
+          type: array
+          items:
+            type: object
+            properties:
+              method: { type: string }
+              amount: { $ref: '#/components/schemas/Money' }
+              share: { $ref: '#/components/schemas/Delta' }
+
+    Delta:
+      type: object
+      properties:
+        percent: { type: number }
+        absolute: { $ref: '#/components/schemas/Money' }
+
+    TimeseriesPoint:
+      type: object
+      required: [bucket, revenue, orders]
+      properties:
+        bucket: { type: string, format: date }
+        revenue: { $ref: '#/components/schemas/Money' }
+        orders: { type: integer }
+        aov: { $ref: '#/components/schemas/Money' }
+
+    TopItem:
+      type: object
+      properties:
+        menuItemId: { type: string, format: uuid }
+        name: { $ref: '#/components/schemas/Localized' }
+        quantity: { type: integer }
+        revenue: { $ref: '#/components/schemas/Money' }
+
+    PeakHour:
+      type: object
+      properties:
+        weekday: { type: integer, minimum: 0, maximum: 6 }
+        hour: { type: integer, minimum: 0, maximum: 23 }
+        orders: { type: integer }
+
+    AuditEntry:
+      type: object
+      required: [id, seq, action, entity, createdAt, hash]
+      properties:
+        id: { type: string, format: uuid }
+        seq: { type: integer, format: int64 }
+        actorType: { type: string, enum: [STAFF, GUEST, SYSTEM] }
+        actor:
+          type: [object, "null"]
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
+            role: { type: string }
+        action: { type: string }
+        entity: { type: string }
+        entityId: { type: [string, "null"] }
+        before: { type: [object, "null"] }
+        after: { type: [object, "null"] }
+        ip: { type: [string, "null"] }
+        requestId: { type: [string, "null"] }
+        prevHash: { type: [string, "null"] }
+        hash: { type: string }
+        createdAt: { type: string, format: date-time }
+
+    ChainVerification:
+      type: object
+      required: [valid, checked, fromSeq, toSeq]
+      properties:
+        valid: { type: boolean }
+        checked: { type: integer }
+        fromSeq: { type: integer, format: int64 }
+        toSeq: { type: integer, format: int64 }
+        brokenAtSeq: { type: [integer, "null"], format: int64 }
+
+    UploadTicket:
+      type: object
+      required: [uploadId, uploadUrl, expiresAt, maxBytes]
+      properties:
+        uploadId: { type: string, format: uuid }
+        uploadUrl: { type: string, format: uri, description: Pre-signed PUT to the private bucket. }
+        expiresAt: { type: string, format: date-time }
+        maxBytes: { type: integer, maximum: 5242880 }
+        acceptedTypes: { type: array, items: { type: string, enum: [image/jpeg, image/png, image/webp] } }
+
+    Upload:
+      type: object
+      required: [id, status, purpose, sizeBytes, sha256]
+      properties:
+        id: { type: string, format: uuid }
+        purpose: { type: string, enum: [MENU_ITEM, CATEGORY, RESTAURANT_LOGO] }
+        status: { type: string, enum: [PENDING, SCANNING, CLEAN, QUARANTINED, REJECTED] }
+        publicUrl: { type: [string, "null"], format: uri, description: Set only when status is CLEAN. }
+        detectedType: { type: [string, "null"] }
+        sizeBytes: { type: integer }
+        width: { type: [integer, "null"] }
+        height: { type: [integer, "null"] }
+        sha256: { type: string }
+        scanResult: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
+
+    WebhookAck:
+      type: object
+      required: [received, duplicate]
+      properties:
+        received: { type: boolean }
+        duplicate: { type: boolean, description: Already processed — replay ignored. }
+        paymentStatus: { type: [string, "null"] }
+
+paths:
+  # ───────────────────────────── Public ─────────────────────────────
+  /health/live:
+    get:
+      operationId: healthLive
+      tags: [Health]
+      summary: Liveness probe — process is up
+      description: No dependencies are touched, so a database outage never restarts a healthy process.
+      security: []
+      responses:
+        '200':
+          description: Alive
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, uptimeSeconds]
+                properties:
+                  status: { const: ok }
+                  uptimeSeconds: { type: number }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [public]
+      x-rate-limit: { burst: 120, window: 1m, scope: ip }
+
+  /health/ready:
+    get:
+      operationId: healthReady
+      tags: [Health]
+      summary: Readiness probe — dependencies reachable
+      description: |
+        Checks the datastore and reports which driver answered. Answers 503 `NOT_READY` when the database is unreachable,
+        which is what the container healthcheck and the load balancer watch.
+      security: []
+      responses:
+        '200':
+          description: Ready
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, checks, driver]
+                properties:
+                  status: { const: ok }
+                  driver: { type: string, enum: [prisma, memory] }
+                  checks:
+                    type: object
+                    properties:
+                      database: { type: boolean }
+        '503': { $ref: '#/components/responses/Problem' }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [public]
+      x-rate-limit: { burst: 120, window: 1m, scope: ip }
+
+  /t/{token}:
+    get:
+      operationId: getTableBootstrap
+      tags: [Public]
+      summary: Resolve a table QR token to restaurant, table and session state
+      description: |
+        Works with or without a session. Returns the **verified restaurant identity** that the client must render above the fold before any payment step (sticker-swap defence), the public menu pointer, and whether activation is needed.
+        An unknown, revoked or inactive token returns 404 `TABLE_NOT_FOUND` — never a redirect.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/TableToken'
+        - name: st
+          in: query
+          schema: { type: string }
+          description: Optional URL session token; if valid, the session is returned and refreshed.
+      responses:
+        '200':
+          description: Table context
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TableBootstrap' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '410':
+          description: Token revoked
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [public]
+      x-rate-limit:
+        burst: 30
+        window: 1m
+        scope: ip
+        venue: { scope: table, burst: 120, window: 1m }
+      x-audit: none
+
+  # ───────────────────────────── Guest session ─────────────────────────────
+  /t/{token}/seating-request:
+    post:
+      operationId: createSeatingRequest
+      tags: [Guest session]
+      summary: Ask to be seated ("I'm seated")
+      description: |
+        Creates a `PENDING` seating request for the table behind the scanned token, and notifies the waiter console. No session is created — a human approves (ADR D-23).
+        **Cooldown:** one request per table per `seatingRequestCooldownSeconds` (default 120). A repeat inside the window returns **200** with the existing request instead of creating a second one — the same for every table, venue or not.
+        **Abuse budget (D-24, revised by D-25):** each declined or expired request adds a strike. The **key depends on traffic class**:
+        * **Off-site** → per IP. At `seatingRequestIpStrikeLimit` (default 3) that IP is blocked for `seatingRequestIpBlockMinutes` (default 60) and receives **429 `SEATING_IP_BLOCKED`**.
+        * **Venue** (source address inside `venueIpRanges`) → per **device + table** (`X-Device-Id`, falling back to the table). A venue address is **never** blocked as a whole: fifty tables ordering from the same WiFi all keep their own budget, and only the device that keeps spamming is stopped. The response still reports `source: VENUE` and a `DEVICE_TABLE` standing, so the guest sees the same copy either way.
+        Rejected when a session is already active (`TABLE_ALREADY_OCCUPIED`).
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/TableToken'
+        - $ref: '#/components/parameters/DeviceId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SeatingRequestCreate' }
+      responses:
+        '201':
+          description: Request created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SeatingRequest' }
+        '200':
+          description: Existing request returned (cooldown active)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SeatingRequest' }
+        '409':
+          description: Table already occupied
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              example: {type: https://errors.bhojondine.com/conflict, title: Table already seated, status: 409, code: TABLE_ALREADY_OCCUPIED, requestId: 6f1b0f7e-2f1a-4c1e-9d1f-2a5e9f0b7c11}
+        '429':
+          description: IP blocked for repeated declined/expired requests, or rate limited
+          headers:
+            Retry-After: { $ref: '#/components/headers/RetryAfter' }
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              examples:
+                blocked:
+                  value: {type: https://errors.bhojondine.com/rate-limited, title: Too many requests, status: 429, code: SEATING_IP_BLOCKED, detail: Too many unconfirmed seating requests from this network. Ask a member of staff directly., requestId: 6f1b0f7e-2f1a-4c1e-9d1f-2a5e9f0b7c11}
+                limited:
+                  value: {type: https://errors.bhojondine.com/rate-limited, title: Too many requests, status: 429, code: RATE_LIMITED, requestId: 6f1b0f7e-2f1a-4c1e-9d1f-2a5e9f0b7c11}
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+      x-roles: [public]
+      x-rate-limit:
+        burst: 1
+        window: 2m
+        scope: table
+        venue: { scope: device_table, burst: 1, window: 2m }
+        off_site: { scope: ip, burst: 5, window: 10m }
+      x-idempotency: optional
+      x-audit: seating.request.created
+      x-events: [seating.requested]
+
+  /t/{token}/activate:
+    post:
+      operationId: activateSessionWithPin
+      tags: [Guest session]
+      summary: Activate a session with the per-seating PIN
+      description: |
+        Verifies the 6-digit code issued on the staff console for **this seating** (single use, 15-minute TTL, argon2id).
+        Failures apply exponential backoff (`Retry-After`). The **key follows the traffic class** (D-25): off-site failures increment a per-IP counter, and only failures from an IP already associated with the table can lock the table itself (D-08); venue failures are keyed per device+table, so one tablet fumbling codes cannot lock the table for the rest of the party or slow the venue's other tables.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/TableToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ActivationRequest' }
+      responses:
+        '200':
+          description: Session activated; cookies set, `clientToken` returned once
+          headers:
+            Set-Cookie:
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '400':
+          description: Wrong, expired or already-used PIN
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              examples:
+                wrong: { value: {type: https://errors.bhojondine.com/bad-request, title: Bad request, status: 400, code: PIN_INVALID, requestId: 6f1b0f7e-2f1a-4c1e-9d1f-2a5e9f0b7c11} }
+                expired: { value: {type: https://errors.bhojondine.com/bad-request, title: Bad request, status: 400, code: PIN_EXPIRED, requestId: 6f1b0f7e-2f1a-4c1e-9d1f-2a5e9f0b7c11} }
+                used: { value: {type: https://errors.bhojondine.com/bad-request, title: Bad request, status: 400, code: PIN_ALREADY_USED, requestId: 6f1b0f7e-2f1a-4c1e-9d1f-2a5e9f0b7c11} }
+        '423':
+          description: Locked after too many failures from this network
+          headers:
+            Retry-After: { $ref: '#/components/headers/RetryAfter' }
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+      x-roles: [public]
+      x-rate-limit:
+        burst: 5
+        window: 10m
+        scope: ip
+        venue: { scope: device_table, burst: 8, window: 10m }
+      x-audit: session.activated
+      x-events: [session.activated]
+
+  /sessions/current:
+    get:
+      operationId: getCurrentSession
+      tags: [Guest session]
+      summary: Current session, rounds and bill pointer
+      security: [{ guestCookie: [] }, { guestSessionToken: [] }]
+      responses:
+        '200':
+          description: Session context
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  session: { $ref: '#/components/schemas/Session' }
+                  orders: { type: array, items: { $ref: '#/components/schemas/Order' } }
+                  bill:
+                    oneOf: [{ $ref: '#/components/schemas/Bill' }, { type: "null" }]
+        '401': { $ref: '#/components/responses/Unauthorized' }
+      x-roles: [guest]
+      x-rate-limit: { burst: 120, window: 1m, scope: session }
+
+  /sessions/close:
+    post:
+      operationId: closeSession
+      tags: [Guest session]
+      summary: Close the session and release the table (staff)
+      description: Refused while the bill is unpaid (`BILL_NOT_PAID`) unless `force=true`, which requires a step-up token and is audited.
+      parameters:
+        - $ref: '#/components/parameters/StepUpToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [sessionId]
+              properties:
+                sessionId: { type: string, format: uuid }
+                force: { type: boolean, default: false }
+                reason: { type: [string, "null"], maxLength: 200 }
+      responses:
+        '200':
+          description: Closed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      x-roles: [CASHIER, ADMIN]
+      x-rate-limit: { burst: 10, window: 1m, scope: account }
+      x-mfa: step-up
+      x-audit: session.closed
+      x-events: [session.closed, table.status_changed]
+
+  # ───────────────────────────── Menu ─────────────────────────────
+  /menu:
+    get:
+      operationId: getMenu
+      tags: [Menu]
+      summary: Full menu with categories, options and live availability
+      description: 'Public and cacheable (`ETag`, `If-None-Match` supported). Unavailable or out-of-window items are returned with `availableNow: false` rather than omitted, so the guest sees "currently unavailable" instead of a vanishing item.'
+      security: []
+      parameters:
+        - name: lang
+          in: query
+          schema: { type: string, enum: [en, bn], default: en }
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 60 }
+          description: Search over name/description in the active language.
+        - name: categoryId
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Menu snapshot
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Menu' }
+        '304': { description: Not modified }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [public]
+      x-rate-limit:
+        burst: 60
+        window: 1m
+        scope: ip
+        venue: { scope: session, burst: 240, window: 1m }
+      x-audit: none
+
+  /menu/items/{id}:
+    get:
+      operationId: getMenuItem
+      tags: [Menu]
+      summary: One item with options, add-ons and live rating
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+      responses:
+        '200':
+          description: Menu item
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MenuItem' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      x-roles: [public]
+      x-rate-limit:
+        burst: 60
+        window: 1m
+        scope: ip
+        venue: { scope: table, burst: 240, window: 1m }
+
+  /menu/items/{id}/reviews:
+    get:
+      operationId: listItemReviews
+      tags: [Reviews]
+      summary: Published reviews for a dish
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Reviews page
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/Review' } }
+                      averageRating: { type: number }
+                      reviewCount: { type: integer }
+                  - $ref: '#/components/schemas/Pagination'
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [public]
+      x-rate-limit:
+        burst: 60
+        window: 1m
+        scope: ip
+        venue: { scope: table, burst: 240, window: 1m }
+
+  # ───────────────────────────── Orders ─────────────────────────────
+  /orders:
+    post:
+      operationId: createOrder
+      tags: [Orders]
+      summary: Place a round for the current session
+      description: |
+        Creates one `Order` (round N) against the server-held session and computes the subtotal server-side; any client-sent price is ignored. Rejects unavailable, out-of-window, or inactive items (`ITEM_UNAVAILABLE`), options that don't belong to the item (`INVALID_OPTION`), and sessions that are closed or expired.
+        Limits: `maxItems` 30 per round, 10 rounds per session per hour.
+      security: [{ guestCookie: [] }, { guestSessionToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OrderCreate' }
+      responses:
+        '201':
+          description: Round placed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409':
+          description: Item unavailable / session not active
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+      x-roles: [guest]
+      x-rate-limit: { burst: 10, window: 1h, scope: session }
+      x-idempotency: required
+      x-audit: order.created
+      x-events: [order.placed, kitchen.queue_updated]
+
+    get:
+      operationId: listSessionOrders
+      tags: [Orders]
+      summary: All rounds for the current session
+      security: [{ guestCookie: [] }, { guestSessionToken: [] }]
+      responses:
+        '200':
+          description: Rounds, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/Order' } }
+                  combinedSubtotal: { $ref: '#/components/schemas/Money' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+      x-roles: [guest]
+      x-rate-limit: { burst: 60, window: 1m, scope: session }
+
+  /orders/{id}:
+    get:
+      operationId: getOrder
+      tags: [Orders]
+      summary: One order with per-item progress and ETA
+      description: Guests may read only orders belonging to their own session; staff may read any order (scope enforced server-side, never from the id).
+      security: [{ guestCookie: [] }, { guestSessionToken: [] }, { staffBearer: [] }]
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+      responses:
+        '200':
+          description: Order
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      x-roles: [guest, WAITER, KITCHEN, CASHIER, ADMIN]
+      x-rate-limit: { burst: 120, window: 1m, scope: session }
+
+  /orders/{id}/status:
+    patch:
+      operationId: updateOrderStatus
+      tags: [Orders]
+      summary: Advance or cancel an order
+      description: |
+        Enforced transitions: `PLACED → ACCEPTED → COOKING → READY → SERVED`, plus `CANCELLED` from `PLACED`/`ACCEPTED` (kitchen or admin only once `COOKING`). Each transition appends `order_status_events` and recomputes the ETA. Cancelling a served order is refused.
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OrderStatusPatch' }
+      responses:
+        '200':
+          description: Updated order
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '409':
+          description: Illegal transition
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              example: {type: https://errors.bhojondine.com/conflict, title: Conflict, status: 409, code: ILLEGAL_TRANSITION, detail: PLACED → READY is not allowed, requestId: 6f1b0f7e-2f1a-4c1e-9d1f-2a5e9f0b7c11}
+        '403': { $ref: '#/components/responses/Forbidden' }
+      x-roles: [KITCHEN, WAITER, ADMIN]
+      x-rate-limit: { burst: 60, window: 1m, scope: account }
+      x-audit: order.status_changed
+      x-events: [order.status_changed, order.eta_updated]
+
+  /orders/{id}/items/{itemId}/status:
+    patch:
+      operationId: updateOrderItemStatus
+      tags: [Kitchen]
+      summary: Per-item KDS transition
+      description: Mirrors the order state machine at item level so a round can be partially ready. The order rolls up automatically (all items READY → order READY).
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - name: itemId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OrderItemStatusPatch' }
+      responses:
+        '200':
+          description: Updated item
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderItem' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      x-roles: [KITCHEN, ADMIN]
+      x-rate-limit: { burst: 120, window: 1m, scope: account }
+      x-audit: order_item.status_changed
+      x-events: [order.item_status_changed, order.eta_updated]
+
+  /orders/eta:
+    patch:
+      operationId: overrideEta
+      tags: [Kitchen]
+      summary: Kitchen ETA override
+      description: The override wins over the computed per-station estimate until the next manual change or a `READY` transition. Audited, broadcast to the session room.
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EtaPatch' }
+      responses:
+        '200':
+          description: Applied
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  orderId: { type: string, format: uuid }
+                  estimatedMinutes: { type: integer }
+                  estimatedReadyAt: { type: string, format: date-time }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+      x-roles: [KITCHEN, ADMIN]
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
+      x-audit: order.eta_overridden
+      x-events: [order.eta_updated]
+
+  # ───────────────────────────── Kitchen ─────────────────────────────
+  /kitchen/queue:
+    get:
+      operationId: getKitchenQueue
+      tags: [Kitchen]
+      summary: Active KDS queue grouped by station
+      parameters:
+        - name: station
+          in: query
+          schema: { type: string, enum: [MAIN, GRILL, FRYER, DRINKS, DESSERT] }
+        - name: status
+          in: query
+          schema: { type: string, enum: [PLACED, ACCEPTED, COOKING, READY] }
+      responses:
+        '200':
+          description: Queue
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        orderId: { type: string, format: uuid }
+                        orderNumber: { type: integer }
+                        tableNumber: { type: integer }
+                        roundNumber: { type: integer }
+                        placedAt: { type: string, format: date-time }
+                        targetReadyAt: { type: [string, "null"], format: date-time }
+                        items: { type: array, items: { $ref: '#/components/schemas/OrderItem' } }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [KITCHEN, ADMIN]
+      x-rate-limit: { burst: 120, window: 1m, scope: account }
+
+  # ───────────────────────────── Waiter calls ─────────────────────────────
+  /waiter-calls:
+    post:
+      operationId: createWaiterCall
+      tags: [Waiter calls]
+      summary: Guest calls a waiter
+      description: One call per reason per 60 s; maximum 3 open calls per session. Exceeding returns 429 with `Retry-After`.
+      security: [{ guestCookie: [] }, { guestSessionToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WaiterCallCreate' }
+      responses:
+        '201':
+          description: Call created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WaiterCall' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+      x-roles: [guest]
+      x-rate-limit: { burst: 1, window: 1m, scope: session }
+      x-events: [waiter_call.created]
+
+    get:
+      operationId: listWaiterCalls
+      tags: [Waiter calls]
+      summary: Open calls, oldest first
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [PENDING, ACKNOWLEDGED, DONE], default: PENDING }
+      responses:
+        '200':
+          description: Calls
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/WaiterCall' } }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [WAITER, CASHIER, ADMIN]
+      x-rate-limit: { burst: 120, window: 1m, scope: account }
+
+  /waiter-calls/{id}/acknowledge:
+    post:
+      operationId: acknowledgeWaiterCall
+      tags: [Waiter calls]
+      summary: Acknowledge a call
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200':
+          description: Acknowledged
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WaiterCall' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      x-roles: [WAITER, ADMIN]
+      x-rate-limit: { burst: 60, window: 1m, scope: account }
+      x-audit: waiter_call.acknowledged
+      x-events: [waiter_call.updated]
+
+  /waiter-calls/{id}/done:
+    post:
+      operationId: completeWaiterCall
+      tags: [Waiter calls]
+      summary: Mark a call done
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200':
+          description: Done
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WaiterCall' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      x-roles: [WAITER, ADMIN]
+      x-rate-limit: { burst: 60, window: 1m, scope: account }
+      x-audit: waiter_call.done
+      x-events: [waiter_call.updated]
+
+  # ───────────────────────────── Seating ─────────────────────────────
+  /staff/seating-requests:
+    get:
+      operationId: listSeatingRequests
+      tags: [Seating]
+      summary: Pending seating requests with per-IP standing
+      description: |
+        **Ordering: on-site first, then off-site; oldest first within each group.** Each row carries its `source` (`VENUE` / `OFF_SITE`) and the abuse standing for whatever key it is counted against — an IP for off-site traffic, a device+table for venue traffic — so staff can spot a serial requester without ever seeing a raw address. Off-site rows are labelled **"off-site"** on the console: a request from a guest who is not on the venue network is worth a second look, but is not hidden (people do use mobile data).
+        `blockedKeyCount` reports how many keys are currently blocked (IP budgets and device+table budgets together).
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [PENDING, APPROVED, DECLINED, EXPIRED], default: PENDING }
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Requests
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/SeatingRequest' } }
+                  blockedKeyCount: { type: integer }
+                  venueTrafficConfigured: { type: boolean, description: False when venueIpRanges is empty — everything is off-site. }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [WAITER, CASHIER, ADMIN]
+      x-rate-limit: { burst: 120, window: 1m, scope: account }
+
+  /staff/seating-requests/{id}/approve:
+    post:
+      operationId: approveSeatingRequest
+      tags: [Seating]
+      summary: Approve — creates the STAFF_OPEN session
+      description: |
+        One tap seats the party: creates the session (`origin=STAFF_OPEN`), marks the request `APPROVED` with the resolving staff member, emits `seating.approved`, and writes `session.opened_from_request` to the audit chain. A request past `expiresAt` cannot be approved (`REQUEST_EXPIRED`).
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200':
+          description: Seated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request: { $ref: '#/components/schemas/SeatingRequest' }
+                  session: { $ref: '#/components/schemas/Session' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Expired, already resolved, or table now occupied
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [WAITER, CASHIER, ADMIN]
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
+      x-audit: session.opened_from_request
+      x-events: [seating.approved, table.status_changed, session.activated]
+
+  /staff/seating-requests/{id}/decline:
+    post:
+      operationId: declineSeatingRequest
+      tags: [Seating]
+      summary: Decline — adds a strike to the requesting IP
+      description: Marks the request `DECLINED`, increments the IP's declined counter, and applies a block once the IP reaches `seatingRequestIpStrikeLimit`. Staff never see or type the IP.
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                reason: { type: string, maxLength: 200 }
+      responses:
+        '200':
+          description: Declined
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SeatingRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      x-roles: [WAITER, CASHIER, ADMIN]
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
+      x-audit: seating.request.declined
+      x-events: [seating.declined]
+
+  /staff/seating-budgets/{fingerprint}:
+    delete:
+      operationId: clearSeatingBudget
+      tags: [Seating]
+      summary: Lift a seating block (manager override)
+      description: |
+        Clears `blockedUntil` and resets the strike counters for one key. Works for both key types — an off-site IP budget and a venue device+table budget. Use it when a shared address (carrier NAT, or a venue whose `venueIpRanges` is not configured yet) was blocked, or when a guest replaced a device.
+      parameters:
+        - name: fingerprint
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[a-f0-9]{8,16}$' }
+        - name: keyType
+          in: query
+          required: false
+          schema: { type: string, enum: [IP_ADDRESS, DEVICE_TABLE] }
+          description: Disambiguates when the same fingerprint prefix could match both key types.
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '204': { description: Unblocked }
+        '404': { $ref: '#/components/responses/NotFound' }
+      x-roles: [CASHIER, ADMIN]
+      x-rate-limit: { burst: 10, window: 1m, scope: account }
+      x-audit: seating.budget_cleared
+      x-events: [seating.standing_changed]
+
+  # ───────────────────────────── Billing ─────────────────────────────
+  /bills/current:
+    get:
+      operationId: getCurrentBill
+      tags: [Billing]
+      summary: Itemized bill for the current session
+      security: [{ guestCookie: [] }, { guestSessionToken: [] }]
+      responses:
+        '200':
+          description: Bill (created on first read if absent)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Bill' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+      x-roles: [guest]
+      x-rate-limit: { burst: 60, window: 1m, scope: session }
+
+  /bills/{id}/request:
+    post:
+      operationId: requestBill
+      tags: [Billing]
+      summary: Guest asks for the bill
+      description: Sets the bill to `REQUESTED` and the table to `BILL_REQUESTED`; notifies the cashier and waiter rooms.
+      security: [{ guestCookie: [] }, { guestSessionToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200':
+          description: Bill requested
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Bill' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      x-roles: [guest]
+      x-rate-limit: { burst: 3, window: 10m, scope: session }
+      x-events: [bill.requested, table.status_changed]
+
+  /bills/{id}/split:
+    post:
+      operationId: planSplit
+      tags: [Billing]
+      summary: Compute a split (equal or by items)
+      description: |
+        Read-only planning: returns the allocation without persisting. Equal splits divide the **total** (VAT and service included) with the rounding remainder assigned to the last share. By-item splits allocate concrete `order_items` quantities and refuse over-allocation (`SPLIT_OVER_ALLOCATED`). The identical numbers are recomputed server-side again when each payment is initiated.
+      security: [{ guestCookie: [] }, { guestSessionToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SplitRequest' }
+      responses:
+        '200':
+          description: Allocation
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SplitPlan' }
+        '409':
+          description: Bill already paid, or allocation exceeds items
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [guest, CASHIER, ADMIN]
+      x-rate-limit: { burst: 10, window: 1m, scope: session }
+
+  /admin/bills/{id}/discount:
+    patch:
+      operationId: applyDiscount
+      tags: [Billing]
+      summary: Apply or clear a discount
+      description: |
+        Admin-only, reason mandatory, MFA step-up required. Above `dualControlRefundThreshold` the request must name a second approver (`secondApproverEmail`) who must confirm before the bill total changes. Every change is audited with before/after totals.
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/StepUpToken'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DiscountPatch' }
+      responses:
+        '200':
+          description: Bill with new totals
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Bill' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: Bill is paid/void, or second approval outstanding
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              example: {type: https://errors.bhojondine.com/conflict, title: Conflict, status: 409, code: SECOND_APPROVAL_REQUIRED, requestId: 6f1b0f7e-2f1a-4c1e-9d1f-2a5e9f0b7c11}
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 10, window: 1m, scope: account }
+      x-mfa: step-up
+      x-audit: bill.discount_applied
+      x-events: [bill.updated]
+
+  /bills/{id}/email:
+    post:
+      operationId: emailBill
+      tags: [Billing]
+      summary: Email an HTML/PDF bill to the guest
+      description: |
+        Stores the address with `consentAt`, queues the mail, and strips CR/LF from every header field. The address is used only for this receipt. Per-session limit of 3 sends.
+      security: [{ guestCookie: [] }, { guestSessionToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, consent]
+              properties:
+                email: { type: string, format: email, maxLength: 254 }
+                consent: { const: true, description: Explicit consent to receive this receipt. }
+      responses:
+        '202':
+          description: Queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [QUEUED] }
+                  emailId: { type: string, format: uuid }
+        '429': { $ref: '#/components/responses/RateLimited' }
+      x-roles: [guest, CASHIER]
+      x-rate-limit: { burst: 3, window: 10m, scope: session }
+      x-idempotency: required
+      x-audit: bill.email_queued
+
+  # ───────────────────────────── Payments ─────────────────────────────
+  /payments/initiate:
+    post:
+      operationId: initiatePayment
+      tags: [Payments]
+      summary: Start a hosted-checkout payment (bKash/Nagad/Rocket/card/bank)
+      description: |
+        Server recomputes the amount from the bill; a mismatched `amount` is rejected with **422 `AMOUNT_MISMATCH`** and logged as an anomaly. Creates a `Payment(INITIATED)` with a TTL and returns the aggregator's hosted-checkout URL — card and wallet credentials never touch this API (SAQ A).
+        `returnUrl`, if provided, must match an allowlisted origin; otherwise it is ignored (open-redirect protection).
+        Attempts are capped by `maxPaymentAttemptsPerSession`; exceeding it returns 429 `PAYMENT_ATTEMPTS_EXHAUSTED`.
+      security: [{ guestCookie: [] }, { guestSessionToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PaymentInitiate' }
+      responses:
+        '201':
+          description: Payment initiated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Payment' }
+        '409':
+          description: Bill paid/void, or currency mismatch
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '422':
+          description: Amount mismatch
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              example: {type: https://errors.bhojondine.com/validation, title: Unprocessable entity, status: 422, code: AMOUNT_MISMATCH, detail: "Expected 1450.00, received 100.00", requestId: 6f1b0f7e-2f1a-4c1e-9d1f-2a5e9f0b7c11}
+        '429': { $ref: '#/components/responses/RateLimited' }
+      x-roles: [guest]
+      x-rate-limit: { burst: 5, window: 10m, scope: session }
+      x-idempotency: required
+      x-audit: payment.initiated
+      x-events: [payment.updated]
+
+  /payments/{id}:
+    get:
+      operationId: getPayment
+      tags: [Payments]
+      summary: Payment status
+      description: Guests may read only payments on their own bill.
+      security: [{ guestCookie: [] }, { guestSessionToken: [] }, { staffBearer: [] }]
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+      responses:
+        '200':
+          description: Payment
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Payment' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      x-roles: [guest, CASHIER, ADMIN]
+      x-rate-limit: { burst: 120, window: 1m, scope: session }
+
+  /payments/{id}/cancel:
+    post:
+      operationId: cancelPayment
+      tags: [Payments]
+      summary: Cancel a pending cash/online payment
+      description: Idempotent — cancelling an already-cancelled payment returns 200 with the current state. A SUCCESS payment cannot be cancelled (`PAYMENT_ALREADY_SETTLED`); use a refund.
+      security: [{ guestCookie: [] }, { guestSessionToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200':
+          description: Cancelled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Payment' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      x-roles: [guest, CASHIER, ADMIN]
+      x-rate-limit: { burst: 10, window: 1m, scope: session }
+      x-audit: payment.cancelled
+      x-events: [payment.updated]
+
+  /payments/cash:
+    post:
+      operationId: requestCashPayment
+      tags: [Payments]
+      summary: Guest taps "Pay cash"
+      description: |
+        Creates (or returns) a `PENDING` cash payment with `expiresAt = now + cashTimeoutMinutes`, and alerts the waiter and cashier rooms. Repeat taps inside the TTL return the **existing** payment rather than inserting a new one; 3 taps per 10 minutes per session. If nobody confirms before the TTL, the sweeper cancels it (`payment.expired`) and the table leaves `PAYING`.
+      security: [{ guestCookie: [] }, { guestSessionToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CashPaymentCreate' }
+      responses:
+        '201':
+          description: Cash payment pending confirmation
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Payment' }
+        '200':
+          description: Existing pending payment returned (deduplicated)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Payment' }
+        '422':
+          description: Amount mismatch
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+      x-roles: [guest]
+      x-rate-limit: { burst: 3, window: 10m, scope: session }
+      x-idempotency: required
+      x-events: [payment.updated, cash.confirmation_requested]
+
+  /payments/{id}/confirm:
+    post:
+      operationId: confirmCashPayment
+      tags: [Payments]
+      summary: Cashier confirms cash received
+      description: |
+        Authenticated staff action, always audited (`confirmedBy`, IP, `stepUpVerified`). Above `largeCashMfaThreshold` a step-up token is required, otherwise 403 `STEP_UP_REQUIRED`.
+        Runs under a row lock on the bill: two cashiers confirming, or a webhook racing the confirmation, cannot both settle it. Re-confirming an already-successful payment returns 200 with the settled state.
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/StepUpToken'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                receivedAmount: { $ref: '#/components/schemas/Money' }
+                note: { type: [string, "null"], maxLength: 200 }
+      responses:
+        '200':
+          description: Settled (or already settled)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Payment' }
+        '403':
+          description: Step-up required
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              example: {type: https://errors.bhojondine.com/forbidden, title: Forbidden, status: 403, code: STEP_UP_REQUIRED, requestId: 6f1b0f7e-2f1a-4c1e-9d1f-2a5e9f0b7c11}
+        '409': { $ref: '#/components/responses/Conflict' }
+      x-roles: [CASHIER, ADMIN]
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
+      x-mfa: step-up
+      x-idempotency: required
+      x-audit: payment.cash_confirmed
+      x-events: [payment.updated, bill.updated, table.status_changed]
+
+  /webhooks/payments/{provider}:
+    post:
+      operationId: paymentWebhook
+      tags: [Payments]
+      summary: Aggregator IPN/webhook
+      description: |
+        Signature verified over the **raw body**, then the transaction is **re-queried** against the aggregator's validation API (a valid signature is not proof of a real payment). Transaction id, amount, currency and bill must match. The event id is inserted into `processed_webhook_events` before any state change, so replays are no-ops (`duplicate: true`). Stale timestamps (outside tolerance) are rejected.
+        Always returns 200 for authentic events, including duplicates and events for unknown payments (recorded, not retried), so the aggregator stops retrying.
+      security: []
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema: { type: string, enum: [sslcommerz, aamarpay, mock] }
+        - name: X-Signature
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+              description: Provider-specific payload; parsed only after signature verification.
+      responses:
+        '200':
+          description: Processed (or duplicate)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookAck' }
+        '401':
+          description: Bad signature or stale timestamp
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '422':
+          description: Amount/currency/bill mismatch (recorded, alerted, not applied)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [webhook]
+      x-rate-limit: { burst: 120, window: 1m, scope: ip }
+      x-audit: payment.webhook_processed
+      x-events: [payment.updated, bill.updated]
+
+  /admin/refunds:
+    post:
+      operationId: createRefund
+      tags: [Payments]
+      summary: Request a refund/void
+      description: |
+        Admin-only, MFA step-up, reason mandatory. Below `dualControlRefundThreshold` a single admin can approve it; above, a **different** admin must approve (`SECOND_APPROVER_REQUIRED`). Refunds are executed manually in the aggregator dashboard and marked `PROCESSED` here with the provider reference — v1 does not call a refund API.
+      parameters:
+        - $ref: '#/components/parameters/StepUpToken'
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RefundCreate' }
+      responses:
+        '201':
+          description: Refund requested
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Refund' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: Payment not refundable, or amount exceeds settled amount
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 10, window: 1m, scope: account }
+      x-mfa: step-up
+      x-idempotency: required
+      x-audit: refund.requested
+
+  /admin/refunds/{id}/decision:
+    post:
+      operationId: decideRefund
+      tags: [Payments]
+      summary: Approve or reject a refund
+      description: The approver must differ from the requester (`SELF_APPROVAL_FORBIDDEN`) and must supply their own step-up token.
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/StepUpToken'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [APPROVE, REJECT] }
+                note: { type: [string, "null"], maxLength: 300 }
+                providerReference: { type: [string, "null"], maxLength: 100 }
+      responses:
+        '200':
+          description: Decided
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Refund' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 10, window: 1m, scope: account }
+      x-mfa: step-up
+      x-audit: refund.decided
+
+  /admin/reconciliation:
+    get:
+      operationId: listReconciliation
+      tags: [Payments]
+      summary: Reconciliation runs and mismatches
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: true
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Runs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/ReconciliationRun' } }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
+
+    post:
+      operationId: runReconciliation
+      tags: [Payments]
+      summary: Force a reconciliation run for one business date
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [businessDate]
+              properties:
+                businessDate: { type: string, format: date }
+      responses:
+        '202':
+          description: Started
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReconciliationRun' }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 5, window: 1h, scope: account }
+      x-audit: reconciliation.started
+
+  # ───────────────────────────── Reviews ─────────────────────────────
+  /reviews:
+    post:
+      operationId: createReview
+      tags: [Reviews]
+      summary: Post-payment review (dish / restaurant / staff)
+      description: |
+        Only available for a session whose bill is paid (`PAYMENT_REQUIRED`). DISH reviews must reference an `orderItemId` from that session — one review per item per visit — which proves the dish was ordered and blocks review bombing. Reviews default to `PENDING` and appear publicly once a moderator publishes them (or immediately when `reviewsAutoPublish` is on). Text is stored raw, rendered as text, and screened by the profanity filter.
+      security: [{ guestCookie: [] }, { guestSessionToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReviewCreate' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Review' }
+        '403':
+          description: Bill not paid
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              example: {type: https://errors.bhojondine.com/forbidden, title: Forbidden, status: 403, code: PAYMENT_REQUIRED, requestId: 6f1b0f7e-2f1a-4c1e-9d1f-2a5e9f0b7c11}
+        '409':
+          description: Duplicate review for this item/visit
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              example: {type: https://errors.bhojondine.com/conflict, title: Conflict, status: 409, code: REVIEW_ALREADY_SUBMITTED, requestId: 6f1b0f7e-2f1a-4c1e-9d1f-2a5e9f0b7c11}
+      x-roles: [guest]
+      x-rate-limit: { burst: 10, window: 10m, scope: session }
+      x-idempotency: required
+      x-audit: review.created
+
+  /admin/reviews:
+    get:
+      operationId: listReviewsForModeration
+      tags: [Reviews]
+      summary: Moderation queue
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [PENDING, PUBLISHED, HIDDEN], default: PENDING }
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Reviews
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/Review' } }
+                  - $ref: '#/components/schemas/Pagination'
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 60, window: 1m, scope: account }
+
+  /admin/reviews/{id}:
+    patch:
+      operationId: moderateReview
+      tags: [Reviews]
+      summary: Publish or hide a review
+      description: Changing status recomputes the dish's cached `avgRating`/`reviewCount`. Hiding requires a reason, kept for audit.
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [status]
+              properties:
+                status: { type: string, enum: [PUBLISHED, HIDDEN] }
+                reason: { type: [string, "null"], maxLength: 200 }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Review' }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 60, window: 1m, scope: account }
+      x-audit: review.moderated
+
+  # ───────────────────────────── Games ─────────────────────────────
+  /games:
+    get:
+      operationId: listGames
+      tags: [Games]
+      summary: Enabled game catalogue
+      security: []
+      responses:
+        '200':
+          description: Games
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled: { type: boolean }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        code: { type: string, enum: [TICTACTOE, TRIVIA, RPS, MEMERY] }
+                        name: { $ref: '#/components/schemas/Localized' }
+                        minPlayers: { type: integer }
+                        maxPlayers: { type: integer }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [public]
+      x-rate-limit:
+        burst: 30
+        window: 1m
+        scope: ip
+        venue: { scope: session, burst: 120, window: 1m }
+
+  /games/rooms:
+    post:
+      operationId: createGameRoom
+      tags: [Games]
+      summary: Open a room for this table
+      description: Maximum 3 concurrent rooms per table; idle rooms are swept. Guests need an active session.
+      security: [{ guestCookie: [] }, { guestSessionToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [gameCode]
+              properties:
+                gameCode: { type: string, enum: [TICTACTOE, TRIVIA, RPS, MEMORY] }
+      responses:
+        '201':
+          description: Room created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GameRoom' }
+        '403':
+          description: Games disabled or session inactive
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: Too many open rooms
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [guest]
+      x-rate-limit: { burst: 5, window: 10m, scope: session }
+      x-events: [game.room_updated, games.lobby_updated]
+
+  /games/rooms/{code}:
+    get:
+      operationId: getGameRoom
+      tags: [Games]
+      summary: Room state
+      security: [{ guestCookie: [] }, { guestSessionToken: [] }]
+      parameters:
+        - name: code
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[A-Z0-9]{6}$' }
+      responses:
+        '200':
+          description: Room
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GameRoom' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      x-roles: [guest]
+      x-rate-limit: { burst: 60, window: 1m, scope: session }
+
+  /games/rooms/{code}/join:
+    post:
+      operationId: joinGameRoom
+      tags: [Games]
+      summary: Join a room by code
+      security: [{ guestCookie: [] }, { guestSessionToken: [] }]
+      parameters:
+        - name: code
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[A-Z0-9]{6}$' }
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200':
+          description: Joined
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GameRoom' }
+        '409':
+          description: Room full, finished or closed
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [guest]
+      x-rate-limit: { burst: 10, window: 10m, scope: session }
+      x-events: [game.room_updated]
+
+  /games/moves:
+    post:
+      operationId: submitGameMove
+      tags: [Games]
+      summary: Submit a move over REST (socket preferred)
+      description: |
+        Identical validation to the socket path, for clients that lost the connection. The server owns the state: turn order, legality and win conditions are checked here, and an illegal move is rejected without mutating the room. Per-socket/REST limits apply (1 move / 500 ms, 60 / minute).
+      security: [{ guestCookie: [] }, { guestSessionToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GameMoveInput' }
+      responses:
+        '200':
+          description: Accepted; returns the authoritative room state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GameRoom' }
+        '409':
+          description: Not your turn / illegal move / room not in progress
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+      x-roles: [guest]
+      x-rate-limit: { burst: 2, window: 1s, scope: session }
+      x-events: [game.move, game.room_updated, game.finished]
+
+  /games/leaderboard:
+    get:
+      operationId: getLeaderboard
+      tags: [Games]
+      summary: Daily leaderboard
+      security: []
+      parameters:
+        - name: date
+          in: query
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Top tables for the day
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  date: { type: string, format: date }
+                  data: { type: array, items: { $ref: '#/components/schemas/LeaderboardEntry' } }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [public]
+      x-rate-limit:
+        burst: 30
+        window: 1m
+        scope: ip
+        venue: { scope: session, burst: 120, window: 1m }
+
+  # ───────────────────────────── Floor ─────────────────────────────
+  /staff/floor:
+    get:
+      operationId: getFloor
+      tags: [Floor]
+      summary: Floor map with statuses and counters
+      responses:
+        '200':
+          description: Tables
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/FloorTable' } }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [WAITER, CASHIER, ADMIN]
+      x-rate-limit: { burst: 120, window: 1m, scope: account }
+
+  /staff/tables/{id}/open:
+    post:
+      operationId: openTable
+      tags: [Floor]
+      summary: Staff-open a table (default activation path)
+      description: Creates the `STAFF_OPEN` session and returns the session id plus a session URL the staff member can show or send to the guest. Refused if a session is already active (`TABLE_ALREADY_OCCUPIED`).
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                partySize: { type: integer, minimum: 1, maximum: 20 }
+                seatingRequestId: { type: [string, "null"], format: uuid }
+      responses:
+        '201':
+          description: Session opened
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      x-roles: [WAITER, CASHIER, ADMIN]
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
+      x-audit: session.opened_by_staff
+      x-events: [session.activated, table.status_changed]
+
+  /staff/tables/{id}/pin:
+    post:
+      operationId: issueActivationPin
+      tags: [Floor]
+      summary: Issue a per-seating 6-digit PIN
+      description: |
+        Generates a fresh code for the table's current seating, returns it **once** (console only), and stores only its argon2id hash. Previous codes for that seating are invalidated. 15-minute TTL, single use. Issuing is audited; the response must never be logged or screenshotted by policy.
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '201':
+          description: Code issued
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PinIssueResponse' }
+        '409':
+          description: Table occupied (a session is already open)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [WAITER, CASHIER, ADMIN]
+      x-rate-limit: { burst: 10, window: 1m, scope: account }
+      x-audit: session.pin_issued
+      x-events: [session.pin_issued]
+
+  /staff/tables/{id}/clear-lock:
+    post:
+      operationId: clearActivationLock
+      tags: [Floor]
+      summary: Clear an activation lock and optionally re-issue a PIN
+      description: Resets the table's failure counters and lock, and may mint a new PIN in the same call. Audited with actor and table.
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                reissuePin: { type: boolean, default: false }
+      responses:
+        '200':
+          description: Cleared
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  cleared: { type: boolean }
+                  pin: { oneOf: [{ $ref: '#/components/schemas/PinIssueResponse' }, { type: "null" }] }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [WAITER, CASHIER, ADMIN]
+      x-rate-limit: { burst: 10, window: 1m, scope: account }
+      x-audit: session.activation_lock_cleared
+      x-events: [table.pin_lock_cleared]
+
+  /admin/tables/{id}/rotate-token:
+    post:
+      operationId: rotateTableToken
+      tags: [Floor]
+      summary: Rotate/revoke a table's QR token
+      description: Invalidates every printed copy of that table's QR immediately and returns the new token for re-printing. Admin-only, step-up MFA, audited. Old sessions on that table are closed on next request.
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/StepUpToken'
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200':
+          description: Rotated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tableNumber: { type: integer }
+                  token: { type: string }
+                  rotatedAt: { type: string, format: date-time }
+        '403': { $ref: '#/components/responses/Forbidden' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 10, window: 1m, scope: account }
+      x-mfa: step-up
+      x-audit: table.token_rotated
+
+  # ───────────────────────────── Staff auth ─────────────────────────────
+  /auth/login:
+    post:
+      operationId: login
+      tags: [Staff auth]
+      summary: Email + password login
+      description: |
+        argon2id verification with a dummy hash for unknown emails (uniform timing) and a generic error, so accounts cannot be enumerated.
+        **Throttling is keyed by account + IP pair first** (`scope: account_ip`, 5 / 5 min), so repeated failures against one account never slow a colleague signing in from the same address — which matters because the whole staff works from the venue's network. On top of that: a strict per-IP ceiling off-site (10 / 5 min) and a looser one for venue traffic (20 / min) that only stops a scripted flood from a single address while leaving room for a shift change. **The real defence is the per-account lockout with exponential backoff** (`failed_login_count` / `locked_until`, `ACCOUNT_LOCKED`), which follows the account regardless of address — an attacker rotating IPs just hits the account lock.
+        **TOTP is mandatory for every staff role** (`ADMIN`, `CASHIER`, `WAITER`, `KITCHEN`): a successful password check always returns **202** with a short-lived `challengeId`, never tokens. The single exception is a brand-new account still inside its enrolment grace window (`RestaurantSettings.mfaEnrolmentGraceHours`, default 72 h, per-account `User.mfaGraceEndsAt`): it may sign in *with* `mfaEnrolmentRequired: true` so it can reach `POST /auth/mfa/enroll`, and nothing else. Once the window closes, login fails closed with **403 `MFA_ENROLMENT_REQUIRED`** until enrolment is confirmed.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '202':
+          description: |
+            Password accepted — an MFA challenge is always required. Never tokens: TOTP is mandatory for every
+            staff role, so the only difference a grace-window account sees is `mfaEnrolmentRequired: true`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MfaChallenge' }
+        '401':
+          description: Invalid credentials (generic)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              example: {type: https://errors.bhojondine.com/unauthorized, title: Unauthorized, status: 401, code: INVALID_CREDENTIALS, detail: Email or password is incorrect, requestId: 6f1b0f7e-2f1a-4c1e-9d1f-2a5e9f0b7c11}
+        '403':
+          description: MFA enrolment overdue — account is inside no usable grace window
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              example: {type: https://errors.bhojondine.com/forbidden, title: Forbidden, status: 403, code: MFA_ENROLMENT_REQUIRED, detail: Two-factor authentication must be set up before this account can sign in, requestId: 6f1b0f7e-2f1a-4c1e-9d1f-2a5e9f0b7c11}
+        '423':
+          description: Account temporarily locked
+          headers:
+            Retry-After: { $ref: '#/components/headers/RetryAfter' }
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+      x-roles: [public]
+      x-rate-limit:
+        burst: 5
+        window: 5m
+        scope: account_ip
+        venue: { scope: ip, burst: 20, window: 1m }
+        off_site: { scope: ip, burst: 10, window: 5m }
+      x-audit: auth.login_attempt
+
+  /auth/mfa/verify:
+    post:
+      operationId: verifyMfa
+      tags: [Staff auth]
+      summary: Complete login with a TOTP code
+      description: |
+        Six-digit TOTP (±1 step drift) or a single-use recovery code. Mandatory for every staff role, so this is the normal second half of every login. A wrong code counts against the same `account_ip` throttle as a bad password, and five consecutive failures invalidate the challenge.
+        Passing this endpoint is also what lifts the enrolment grace window: an account that verifies MFA is `mfaEnabled` and its `mfaGraceEndsAt` no longer applies.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MfaVerifyRequest' }
+      responses:
+        '200':
+          description: Tokens issued
+          headers:
+            Set-Cookie:
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenPair' }
+        '401':
+          description: Invalid/expired challenge or code
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+      x-roles: [public]
+      x-rate-limit:
+        burst: 5
+        window: 5m
+        scope: account_ip
+        venue: { scope: ip, burst: 20, window: 1m }
+        off_site: { scope: ip, burst: 10, window: 5m }
+      x-audit: auth.mfa_verified
+
+  /auth/step-up:
+    post:
+      operationId: stepUp
+      tags: [Staff auth]
+      summary: Re-authenticate for a sensitive action
+      description: |
+        Returns a 5-minute, single-purpose step-up token for `X-Step-Up-Token`. Required for price/menu changes, refunds, discounts above threshold, user management, table token/PIN regeneration, settings changes and large cash confirmations (ADR D-09). Rate-limited so it can't be brute-forced; failures also count toward the account lock.
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password, purpose]
+              properties:
+                password: { type: string, minLength: 12, maxLength: 128 }
+                totp: { type: [string, "null"], pattern: '^\d{6}$' }
+                purpose:
+                  type: string
+                  enum: [MENU_WRITE, REFUND, DISCOUNT, USER_MANAGEMENT, TOKEN_ROTATION, SETTINGS, CASH_CONFIRM, AUDIT_EXPORT]
+      responses:
+        '200':
+          description: Step-up granted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  stepUpToken: { type: string }
+                  expiresIn: { type: integer, description: Seconds (300) }
+                  purpose: { type: string }
+        '401':
+          description: Bad password/TOTP
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+      x-roles: [ADMIN, CASHIER, WAITER, KITCHEN]
+      x-rate-limit: { burst: 5, window: 5m, scope: account }
+      x-audit: auth.step_up
+
+  /auth/refresh:
+    post:
+      operationId: refreshTokens
+      tags: [Staff auth]
+      summary: Rotate the refresh token
+      description: |
+        Rotation with reuse detection: presenting a refresh token that was already rotated revokes the entire family and returns 401 `REFRESH_REUSE_DETECTED` — the legitimate device must log in again. Refresh tokens are revoked by password change and by "revoke all".
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200':
+          description: New token pair
+          headers:
+            Set-Cookie:
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenPair' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+      x-roles: [refresh-cookie]
+      x-rate-limit:
+        burst: 30
+        window: 1m
+        scope: session_ip
+        venue: { scope: ip, burst: 120, window: 1m }
+        off_site: { scope: ip, burst: 30, window: 1m }
+
+  /auth/logout:
+    post:
+      operationId: logout
+      tags: [Staff auth]
+      summary: Revoke the current refresh family
+      description: Clears cookies and revokes the refresh token family; the access token expires naturally within 10 minutes.
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '204': { description: Logged out }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [ADMIN, CASHIER, WAITER, KITCHEN]
+      x-rate-limit: { burst: 10, window: 1m, scope: account }
+      x-audit: auth.logout
+
+  /auth/me:
+    get:
+      operationId: getMe
+      tags: [Staff auth]
+      summary: Current staff identity and permissions
+      responses:
+        '200':
+          description: Identity — the staff account, never a secret
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StaffUser' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+      x-roles: [ADMIN, CASHIER, WAITER, KITCHEN]
+      x-rate-limit: { burst: 60, window: 1m, scope: account }
+
+  /auth/sessions:
+    get:
+      operationId: listStaffSessions
+      tags: [Staff auth]
+      summary: Active sessions (devices) for this account
+      description: |
+        Server-scoped by the authenticated account — there is no client-supplied filter, so one staff member can never
+        enumerate another's devices. `current` marks the session that owns the presented refresh cookie. Token values are
+        never returned, only ids and metadata.
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200':
+          description: Sessions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, createdAt, expiresAt, current]
+                      properties:
+                        id: { type: string, format: uuid }
+                        deviceLabel: { type: [string, "null"] }
+                        ip: { type: [string, "null"] }
+                        userAgent: { type: [string, "null"] }
+                        createdAt: { type: string, format: date-time }
+                        lastUsedAt: { type: [string, "null"], format: date-time }
+                        expiresAt: { type: string, format: date-time }
+                        current: { type: boolean }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [ADMIN, CASHIER, WAITER, KITCHEN]
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
+
+    delete:
+      operationId: revokeAllSessions
+      tags: [Staff auth]
+      summary: Revoke every session (log out everywhere)
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '204': { description: Revoked }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [ADMIN, CASHIER, WAITER, KITCHEN]
+      x-rate-limit: { burst: 5, window: 5m, scope: account }
+      x-audit: auth.sessions_revoked_all
+
+  /auth/sessions/{id}:
+    delete:
+      operationId: revokeSession
+      tags: [Staff auth]
+      summary: Revoke one device session
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '204': { description: Revoked }
+        '404': { $ref: '#/components/responses/NotFound' }
+      x-roles: [ADMIN, CASHIER, WAITER, KITCHEN]
+      x-rate-limit: { burst: 20, window: 1m, scope: account }
+      x-audit: auth.session_revoked
+
+  /auth/password:
+    post:
+      operationId: changePassword
+      tags: [Staff auth]
+      summary: Change own password
+      description: Requires the current password, enforces the 12-character minimum and the breached-password check, and **revokes all sessions** on success.
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword: { type: string, maxLength: 128 }
+                newPassword: { type: string, minLength: 12, maxLength: 128 }
+      responses:
+        '204': { description: Changed; all sessions revoked }
+        '400':
+          description: Weak or breached password
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+      x-roles: [ADMIN, CASHIER, WAITER, KITCHEN]
+      x-rate-limit: { burst: 5, window: 10m, scope: account }
+      x-audit: auth.password_changed
+
+  /auth/mfa/enroll:
+    post:
+      operationId: enrollMfa
+      tags: [Staff auth]
+      summary: Start TOTP enrolment (returns otpauth URI)
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200':
+          description: Secret to confirm
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  otpauthUri: { type: string }
+                  expiresAt: { type: string, format: date-time }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [ADMIN, CASHIER, WAITER, KITCHEN]
+      x-rate-limit: { burst: 5, window: 10m, scope: account }
+      x-audit: auth.mfa_enroll_started
+
+  /auth/mfa/confirm:
+    post:
+      operationId: confirmMfaEnrollment
+      tags: [Staff auth]
+      summary: Confirm enrolment and receive recovery codes
+      description: Returns ten single-use recovery codes **once**; only argon2id hashes are stored. Enrolment is mandatory for every staff role (`ADMIN`, `CASHIER`, `WAITER`, `KITCHEN`) before a session is usable, and this endpoint clears the account's enrolment grace window.
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code: { type: string, pattern: '^\d{6}$' }
+      responses:
+        '200':
+          description: Enrolled
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  recoveryCodes: { type: array, items: { type: string }, minItems: 10, maxItems: 10 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+      x-roles: [ADMIN, CASHIER, WAITER, KITCHEN]
+      x-rate-limit: { burst: 10, window: 10m, scope: account }
+      x-audit: auth.mfa_enrolled
+
+  # ───────────────────────────── Admin — users ─────────────────────────────
+  /admin/users:
+    get:
+      operationId: listUsers
+      tags: [Admin — users]
+      summary: List staff accounts
+      parameters:
+        - name: role
+          in: query
+          schema: { type: string, enum: [ADMIN, CASHIER, WAITER, KITCHEN] }
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Users
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/StaffUser' } }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 60, window: 1m, scope: account }
+
+    post:
+      operationId: createUser
+      tags: [Admin — users]
+      summary: Create a staff account
+      description: |
+        The administrator sets an initial password (policy-checked, breach-checked, never emailed) and hands it over
+        in person; every staff account — including `WAITER` and `KITCHEN` — must enrol TOTP at first login. The new
+        account starts a grace window of `RestaurantSettings.mfaEnrolmentGraceHours` (default 72 h) after which a
+        password-only login is refused with 403 `MFA_ENROLMENT_REQUIRED` until enrolment completes.
+        Step-up MFA required; audited (`user.created`).
+      parameters:
+        - $ref: '#/components/parameters/StepUpToken'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/StaffUserCreate' }
+      responses:
+        '201':
+          description: Created — the response never contains the password or the TOTP seed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StaffUser' }
+        '409':
+          description: Email already exists
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              example: {type: https://errors.bhojondine.com/conflict, title: Conflict, status: 409, code: EMAIL_ALREADY_EXISTS, detail: An account with this email already exists, requestId: 6f1b0f7e-2f1a-4c1e-9d1f-2a5e9f0b7c11}
+        '422':
+          description: Password policy violation
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              example: {type: https://errors.bhojondine.com/unprocessable, title: Unprocessable Content, status: 422, code: PASSWORD_POLICY_VIOLATION, detail: Password is too common, requestId: 6f1b0f7e-2f1a-4c1e-9d1f-2a5e9f0b7c11}
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 10, window: 10m, scope: account }
+      x-mfa: step-up:USER_MANAGEMENT
+      x-audit: user.created
+
+  /admin/users/{id}:
+    patch:
+      operationId: updateUser
+      tags: [Admin — users]
+      summary: Update name, phone, role or active flag
+      description: |
+        Role changes require step-up and are audited. An admin cannot demote/deactivate themselves (`SELF_DEMOTION_FORBIDDEN`) and the last remaining admin cannot be removed (`LAST_ADMIN`). Deactivating a user revokes all their sessions immediately.
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/StepUpToken'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/StaffUserPatch' }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StaffUser' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: Self-demotion or last-admin violation
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
+      x-mfa: step-up
+      x-audit: user.updated
+
+  /admin/users/{id}/password-reset:
+    post:
+      operationId: adminResetPassword
+      tags: [Admin — users]
+      summary: Set a new password for a staff member
+      description: |
+        The administrator sets the new password directly (no emailed reset link — that would add a phishing surface), the
+        target's sessions are revoked and `passwordChangedAt` moves, which invalidates every access token already issued.
+        An administrator cannot do this to their own account (`SELF_ACTION_FORBIDDEN`); use `POST /auth/password`.
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/StepUpToken'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [newPassword]
+              properties:
+                newPassword: { type: string, minLength: 12, maxLength: 128 }
+      responses:
+        '204': { description: Password set; the target's sessions are revoked }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422':
+          description: Password policy violation
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 10, window: 10m, scope: account }
+      x-mfa: step-up:USER_MANAGEMENT
+      x-audit: user.password_reset
+
+  /admin/users/{id}/mfa/reset:
+    post:
+      operationId: adminResetMfa
+      tags: [Admin — users]
+      summary: Reset a staff member's TOTP enrolment
+      description: |
+        Clears the TOTP seed and recovery codes and opens a fresh grace window (`mfaGraceEndsAt`) so the person can enrol
+        a new device at their next sign-in. Sessions are revoked. This is the lost-phone path; it is audited, requires
+        step-up, and cannot target the caller's own account.
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/StepUpToken'
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200':
+          description: Enrolment cleared, grace window reopened
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StaffUser' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 10, window: 10m, scope: account }
+      x-mfa: step-up:USER_MANAGEMENT
+      x-audit: user.mfa_reset
+
+  /admin/users/{id}/unlock:
+    post:
+      operationId: adminUnlockUser
+      tags: [Admin — users]
+      summary: Clear a lockout immediately
+      description: |
+        One tap at the counter when a colleague mistypes their password through the backoff ceiling: clears
+        `failedLoginCount` and `lockedUntil` and writes `user.unlocked` to the audit chain with the acting administrator.
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/StepUpToken'
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200':
+          description: Unlocked
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StaffUser' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 20, window: 5m, scope: account }
+      x-mfa: step-up:USER_MANAGEMENT
+      x-audit: user.unlocked
+
+  /admin/users/{id}/sessions:
+    get:
+      operationId: adminListUserSessions
+      tags: [Admin — users]
+      summary: Sessions of one staff account
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+      responses:
+        '200':
+          description: Sessions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { type: object } }
+        '404': { $ref: '#/components/responses/NotFound' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
+
+  # ───────────────────────────── Admin — menu writes ─────────────────────────────
+  /admin/menu/items:
+    post:
+      operationId: createMenuItem
+      tags: [Menu]
+      summary: Create a menu item
+      description: Step-up MFA (price authority). Bilingual names required. `imageUploadId` must reference an upload whose status is `CLEAN`.
+      parameters:
+        - $ref: '#/components/parameters/StepUpToken'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [categoryId, nameEn, nameBn, price, prepTimeMinutes, station]
+              properties:
+                categoryId: { type: string, format: uuid }
+                nameEn: { type: string, minLength: 1, maxLength: 120 }
+                nameBn: { type: string, minLength: 1, maxLength: 120 }
+                descriptionEn: { type: [string, "null"], maxLength: 600 }
+                descriptionBn: { type: [string, "null"], maxLength: 600 }
+                price: { $ref: '#/components/schemas/Money' }
+                prepTimeMinutes: { type: integer, minimum: 1, maximum: 180 }
+                station: { type: string, enum: [MAIN, GRILL, FRYER, DRINKS, DESSERT] }
+                isVeg: { type: boolean }
+                availableFrom: { type: [string, "null"], pattern: '^([01]\d|2[0-3]):[0-5]\d$' }
+                availableTo: { type: [string, "null"], pattern: '^([01]\d|2[0-3]):[0-5]\d$' }
+                spicyOptionIds: { type: array, items: { type: string, format: uuid } }
+                addOnIds: { type: array, items: { type: string, format: uuid } }
+                imageUploadId: { type: [string, "null"], format: uuid }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MenuItem' }
+        '409':
+          description: Upload not CLEAN or not owned
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
+      x-mfa: step-up
+      x-audit: menu_item.created
+      x-events: [menu.availability_changed]
+
+  /admin/menu/items/{id}:
+    patch:
+      operationId: updateMenuItem
+      tags: [Menu]
+      summary: Update an item (price changes audited with before/after)
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/StepUpToken'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                nameEn: { type: string, maxLength: 120 }
+                nameBn: { type: string, maxLength: 120 }
+                descriptionEn: { type: [string, "null"], maxLength: 600 }
+                descriptionBn: { type: [string, "null"], maxLength: 600 }
+                price: { $ref: '#/components/schemas/Money' }
+                prepTimeMinutes: { type: integer, minimum: 1, maximum: 180 }
+                station: { type: string, enum: [MAIN, GRILL, FRYER, DRINKS, DESSERT] }
+                isVeg: { type: boolean }
+                isAvailable: { type: boolean }
+                isActive: { type: boolean }
+                sortOrder: { type: integer, minimum: 0 }
+                availableFrom: { type: [string, "null"] }
+                availableTo: { type: [string, "null"] }
+                imageUploadId: { type: [string, "null"], format: uuid }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MenuItem' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 60, window: 1m, scope: account }
+      x-mfa: step-up
+      x-audit: menu_item.updated
+      x-events: [menu.availability_changed]
+
+  /admin/menu/items/{id}/availability:
+    patch:
+      operationId: toggleItemAvailability
+      tags: [Menu]
+      summary: Instant availability toggle (no step-up)
+      description: |
+        The "86 it" path used during service: fast, no MFA, but audited and broadcast to every guest immediately. Exists separately from `PATCH /admin/menu/items/{id}` precisely so service speed isn't blocked by step-up — prices stay behind step-up.
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [isAvailable]
+              properties:
+                isAvailable: { type: boolean }
+                untilMinutes: { type: [integer, "null"], minimum: 1, maximum: 720 }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MenuItem' }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [ADMIN, KITCHEN]
+      x-rate-limit: { burst: 60, window: 1m, scope: account }
+      x-audit: menu_item.availability_changed
+      x-events: [menu.availability_changed]
+
+  /admin/menu/bulk-availability:
+    post:
+      operationId: bulkAvailability
+      tags: [Menu]
+      summary: Bulk availability (all items in a category / whole menu)
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope, isAvailable]
+              properties:
+                scope: { type: string, enum: [CATEGORY, ALL] }
+                categoryId: { type: [string, "null"], format: uuid }
+                isAvailable: { type: boolean }
+      responses:
+        '200':
+          description: Count updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  updated: { type: integer }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 10, window: 1m, scope: account }
+      x-audit: menu.bulk_availability_changed
+      x-events: [menu.availability_changed]
+
+  # ───────────────────────────── Admin — settings ─────────────────────────────
+  /admin/settings:
+    get:
+      operationId: getSettings
+      tags: [Admin — settings]
+      summary: Restaurant settings
+      responses:
+        '200':
+          description: Settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Settings' }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [ADMIN, CASHIER]
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
+
+    patch:
+      operationId: updateSettings
+      tags: [Admin — settings]
+      summary: Update settings
+      description: |
+        Step-up MFA — this endpoint can change VAT/service charge (money), the guest WiFi password, retention windows and abuse limits. Only the provided keys change; the response returns the full settings with before/after written to the audit chain.
+      parameters:
+        - $ref: '#/components/parameters/StepUpToken'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Settings' }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Settings' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 10, window: 1m, scope: account }
+      x-mfa: step-up
+      x-audit: settings.updated
+
+  # ───────────────────────────── Admin — analytics ─────────────────────────────
+  /admin/analytics/summary:
+    get:
+      operationId: analyticsSummary
+      tags: [Admin — analytics]
+      summary: Revenue/orders/AOV with DoD, MoM, YoY deltas
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: true
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Summary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AnalyticsSummary' }
+        '422':
+          description: Range too large (max 366 days)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
+
+  /admin/analytics/timeseries:
+    get:
+      operationId: analyticsTimeseries
+      tags: [Admin — analytics]
+      summary: Revenue/orders per day
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: true
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Points
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/TimeseriesPoint' } }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
+
+  /admin/analytics/top-items:
+    get:
+      operationId: analyticsTopItems
+      tags: [Admin — analytics]
+      summary: Best sellers by quantity and revenue
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Items
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/TopItem' } }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
+
+  /admin/analytics/peak-hours:
+    get:
+      operationId: analyticsPeakHours
+      tags: [Admin — analytics]
+      summary: Heatmap of orders by weekday/hour
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: true
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Buckets
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/PeakHour' } }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
+
+  /admin/analytics/export:
+    get:
+      operationId: exportAnalytics
+      tags: [Admin — analytics]
+      summary: CSV/Excel export (formula-injection safe)
+      description: |
+        Streamed export. Every cell beginning with `=`, `+`, `-`, `@`, tab or CR is prefixed with `'` so a dish name like `=cmd|'/c calc'!A0` cannot execute in Excel. The export itself is audited (who exported what range).
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: format
+          in: query
+          schema: { type: string, enum: [csv, xlsx], default: csv }
+        - $ref: '#/components/parameters/StepUpToken'
+      responses:
+        '200':
+          description: File
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+            Content-Type:
+              schema: { type: string, enum: [text/csv, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet] }
+          content:
+            text/csv:
+              schema: { type: string }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 5, window: 10m, scope: account }
+      x-mfa: step-up
+      x-audit: analytics.exported
+
+  # ───────────────────────────── Admin — audit ─────────────────────────────
+  /admin/audit:
+    get:
+      operationId: listAudit
+      tags: [Admin — audit]
+      summary: Audit entries (newest first)
+      parameters:
+        - name: entity
+          in: query
+          schema: { type: string, maxLength: 40 }
+        - name: action
+          in: query
+          schema: { type: string, maxLength: 60 }
+        - name: actorId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Entries
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/AuditEntry' } }
+                  - $ref: '#/components/schemas/Pagination'
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
+
+  /admin/audit/verify:
+    get:
+      operationId: verifyAuditChain
+      tags: [Admin — audit]
+      summary: Verify the hash chain
+      description: Walks `seq` order recomputing `hash = H(prevHash ‖ row)` and reports the first break. A break is a Critical alert.
+      parameters:
+        - name: fromSeq
+          in: query
+          schema: { type: integer, format: int64 }
+        - name: toSeq
+          in: query
+          schema: { type: integer, format: int64 }
+      responses:
+        '200':
+          description: Verification result
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChainVerification' }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 5, window: 10m, scope: account }
+      x-audit: audit.chain_verified
+
+  # ───────────────────────────── Uploads ─────────────────────────────
+  /admin/uploads:
+    post:
+      operationId: createUploadTicket
+      tags: [Uploads]
+      summary: Get a pre-signed upload URL
+      description: |
+        Returns a short-lived pre-signed PUT to the **private** bucket. Declared type is recorded but never trusted — the server re-sniffs magic bytes, re-encodes the image (stripping EXIF and any embedded payload), and scans with ClamAV. Only `CLEAN` uploads become servable, from a separate cookieless host.
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [purpose, filename, contentType, sizeBytes]
+              properties:
+                purpose: { type: string, enum: [MENU_ITEM, CATEGORY, RESTAURANT_LOGO] }
+                filename: { type: string, maxLength: 120 }
+                contentType: { type: string, enum: [image/jpeg, image/png, image/webp] }
+                sizeBytes: { type: integer, minimum: 1, maximum: 5242880 }
+      responses:
+        '201':
+          description: Ticket
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UploadTicket' }
+        '422':
+          description: Type/size not allowed (SVG, GIF, executables rejected here)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 20, window: 10m, scope: account }
+      x-audit: upload.ticket_created
+
+  /admin/uploads/{id}:
+    get:
+      operationId: getUpload
+      tags: [Uploads]
+      summary: Upload processing status
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+      responses:
+        '200':
+          description: Upload
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Upload' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 60, window: 1m, scope: account }

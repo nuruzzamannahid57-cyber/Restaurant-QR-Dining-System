@@ -1,0 +1,20 @@
+# Build context for the API image.
+**/node_modules
+**/dist
+**/coverage
+**/*.tsbuildinfo
+.git
+.gitignore
+.github
+.arena
+.env
+.env.*
+!.env.example
+*.md
+!README.md
+docs
+
+# apps/web is not part of this image, but npm workspaces needs its manifest to
+# resolve the workspace graph during `npm ci`.
+apps/web/*
+!apps/web/package.json

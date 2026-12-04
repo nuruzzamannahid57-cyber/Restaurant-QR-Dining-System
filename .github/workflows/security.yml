@@ -1,0 +1,119 @@
+name: Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '30 3 * * 1' # Mondays 03:30 UTC
+
+permissions:
+  contents: read
+  security-events: write
+  pull-requests: read
+
+jobs:
+  codeql:
+    name: CodeQL (SAST)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@e0e3dcbcfb87d699a50135fa81515a2f98d6cb3a # v3.39.5
+        with:
+          languages: javascript-typescript
+          # Query suite and the single documented exclusion live in the config file.
+          config-file: .github/codeql/codeql-config.yml
+      - uses: github/codeql-action/analyze@e0e3dcbcfb87d699a50135fa81515a2f98d6cb3a # v3.39.5
+
+  semgrep:
+    name: Semgrep (OWASP top ten + secrets)
+    runs-on: ubuntu-latest
+    # Advisory: the rule packs are fetched from semgrep.dev at run time, so a
+    # registry outage must not block a release. CodeQL is the blocking SAST gate.
+    continue-on-error: true
+    container:
+      image: semgrep/semgrep:1.99.0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Scan
+        run: >-
+          semgrep scan
+          --config=p/owasp-top-ten
+          --config=p/secrets
+          --severity=ERROR
+          --error
+          --metrics=off
+        env:
+          SEMGREP_RULES: >-
+            p/owasp-top-ten
+            p/secrets
+
+  dependencies:
+    name: Dependency audit + SBOM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22.11.0'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Blocking audit of production dependencies
+        run: npm audit --omit=dev --audit-level=high
+      - name: Full audit (advisory — dev tooling only)
+        continue-on-error: true
+        run: npm audit --audit-level=high
+      - name: CycloneDX SBOM
+        run: npx --yes @cyclonedx/cyclonedx-npm --output-file sbom.cdx.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom
+          path: sbom.cdx.json
+          retention-days: 90
+
+  secrets:
+    name: Secret scan (secretlint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22.11.0'
+          cache: npm
+      # The scanner is a devDependency, so the rules are pinned by the same
+      # lockfile as everything else and `npm ci` needs no extra download.
+      - run: npm ci --ignore-scripts
+      - name: Scan the tree (blocking)
+        run: npm run secrets:scan
+
+  container:
+    name: Container scan (Trivy)
+    runs-on: ubuntu-latest
+    # Advisory: depends on Docker Hub availability for the base and scanner
+    # images. Turn blocking once the first successful run is on record; the
+    # Dockerfile itself is already gated by the CI job that boots the API.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build the runtime image
+        run: docker build --target runtime -t qrdining-api:ci .
+      - name: Scan the image (fails on HIGH/CRITICAL with a fix available)
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.67.2 image \
+            --severity HIGH,CRITICAL \
+            --ignore-unfixed \
+            --exit-code 1 \
+            --no-progress \
+            qrdining-api:ci

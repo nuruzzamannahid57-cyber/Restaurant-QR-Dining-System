@@ -1,0 +1,211 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '22.11.0'
+  BREACH_CHECK_ENABLED: 'false'
+  LOG_LEVEL: silent
+
+jobs:
+  quality:
+    name: lint · typecheck · unit + e2e (memory driver)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build -w @qrdining/shared
+      - name: Generate throwaway secrets for this run
+        run: |
+          echo "JWT_SECRET=$(openssl rand -base64 36)" >> "$GITHUB_ENV"
+          echo "MFA_ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
+      - name: Lint (bans raw SQL, eval, child_process, inline HTML)
+        run: npm run lint
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Tests
+        run: npm run test -w @qrdining/api -- --coverage
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: api-coverage
+          path: apps/api/coverage
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # A real clamd, because a mock proves the wiring and not the wire format.
+  # ClamAV loads ~250 MB of signatures on first start, so this job is separate
+  # from the fast suite and has its own generous timeout.
+  clamav:
+    name: uploads · live ClamAV scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      clamav:
+        image: clamav/clamav:1.4
+        env:
+          CLAMAV_NO_MILTERD: 'true'
+        ports:
+          - 3310:3310
+        options: >-
+          --health-cmd "clamdcheck.sh"
+          --health-interval 15s
+          --health-timeout 10s
+          --health-retries 20
+          --health-start-period 240s
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install
+        run: npm ci --include=dev --ignore-scripts
+      - name: Build shared package
+        run: npm run build -w @qrdining/shared
+      - name: Upload e2e against a live clamd
+        env:
+          NODE_ENV: test
+          CLAMAV_HOST: 127.0.0.1
+          CLAMAV_PORT: '3310'
+        run: npm run test -w @qrdining/api -- --testPathPattern uploads-clamav
+
+  database:
+    name: migrations · seed (PostgreSQL 16)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16.4-alpine
+        env:
+          POSTGRES_USER: qrdining
+          POSTGRES_DB: qrdining
+          # Local to this job's network namespace: no password, no literal secret
+          # in the workflow, and nothing outside the runner can reach it.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U qrdining -d qrdining"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      NODE_ENV: production
+      PERSISTENCE: prisma
+      DATABASE_URL: postgresql://qrdining@localhost:5432/qrdining?schema=public
+      ARGON2_MEMORY_KIB: '47104'
+      ARGON2_TIME_COST: '3'
+      COOKIE_SECURE: 'true'
+      HSTS_ENABLED: 'true'
+      CORS_ORIGINS: https://console.ci.invalid
+      TRUSTED_PROXY_CIDRS: 127.0.0.1/32,10.0.0.0/8
+      # The API has no default payment gateway and NODE_ENV=production refuses the
+      # mock, so this job must name SSLCommerz. The credentials are throwaway and
+      # this runner never talks to the aggregator; the store password is generated
+      # in the step below rather than written here.
+      PAYMENT_GATEWAY: sslcommerz
+      SSLCOMMERZ_STORE_ID: ci-placeholder-store
+      SSLCOMMERZ_SANDBOX: 'false'
+      PAYMENT_RETURN_BASE_URL: https://api.ci.invalid
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      # NODE_ENV=production (set for the runtime steps below) makes npm omit
+      # devDependencies, which includes tsc and the Prisma CLI this job needs.
+      - run: npm ci --include=dev --ignore-scripts
+      - run: npm run build -w @qrdining/shared
+      - name: Generate throwaway secrets for this run
+        run: |
+          echo "JWT_SECRET=$(openssl rand -base64 36)" >> "$GITHUB_ENV"
+          echo "MFA_ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
+          echo "SSLCOMMERZ_STORE_PASSWORD=$(openssl rand -hex 16)" >> "$GITHUB_ENV"
+      - name: Generate Prisma client
+        run: npx prisma generate --schema apps/api/prisma/schema.prisma
+      - name: Apply the migration SQL
+        run: npx prisma migrate deploy --schema apps/api/prisma/schema.prisma
+      - name: Build the API
+        run: npm run build -w @qrdining/api
+      - name: Seed
+        env:
+          # The seed refuses to touch a production database unless this is set;
+          # here the "production" database is a throwaway CI container.
+          SEED_ALLOW_PRODUCTION: 'true'
+        run: npm run db:seed
+      - name: DB-backed adapter + drift tests (real PostgreSQL)
+        id: db-tests
+        env:
+          NODE_ENV: test
+          TEST_PERSISTENCE: prisma
+        # continue-on-error keeps the failure *and* the JSON report available to the
+        # next step, which turns each failing assertion into an annotation. Without
+        # that, a red database job is just a log nobody can open from a script.
+        continue-on-error: true
+        run: >-
+          npm run test -w @qrdining/api -- --testPathPattern prisma-db
+          --json --outputFile=/tmp/db-tests.json
+      - name: Surface database-test failures as annotations
+        if: steps.db-tests.outcome == 'failure'
+        run: |
+          node - <<'JS'
+          const fs = require('node:fs');
+          let report;
+          try {
+            report = JSON.parse(fs.readFileSync('/tmp/db-tests.json', 'utf8'));
+          } catch (error) {
+            console.log(`::error title=database tests::no JSON report: ${error.message}`);
+            process.exit(1);
+          }
+          let failed = 0;
+          for (const suite of report.testResults ?? []) {
+            for (const test of suite.assertionResults ?? []) {
+              if (test.status !== 'failed') continue;
+              failed += 1;
+              const message = (test.failureMessages ?? [])
+                .join(' ')
+                .replace(/\r?\n/g, ' ')
+                .replace(/::/g, ':')
+                .replace(/%/g, '%25')
+                .slice(0, 900);
+              console.log(`::error title=${test.fullName}::${message}`);
+            }
+          }
+          console.log(`::error title=database tests::${failed} assertion(s) failed`);
+          process.exit(1);
+          JS
+      - name: Boot the API against PostgreSQL and probe readiness
+        run: |
+          node apps/api/dist/main.js & API_PID=$!
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/health/ready > /tmp/ready.json; then break; fi
+            sleep 1
+          done
+          cat /tmp/ready.json
+          grep -q '"driver":"prisma"' /tmp/ready.json
+          kill "$API_PID"
+      - name: Schema/migration drift report (advisory until the next `migrate dev`)
+        continue-on-error: true
+        run: |
+          npx prisma migrate diff \
+            --from-migrations apps/api/prisma/migrations \
+            --to-schema-datamodel apps/api/prisma/schema.prisma \
+            --shadow-database-url "postgresql://qrdining@localhost:5432/qrdining_shadow?schema=public" \
+            --exit-code
