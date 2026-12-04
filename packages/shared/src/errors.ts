@@ -105,6 +105,9 @@ export const ERROR_CODES = {
   EMAIL_INVALID: { status: 422, title: 'Validation Failed' },
   EMAIL_SEND_FAILED: { status: 502, title: 'Bad Gateway' },
   EMAIL_HEADER_INVALID: { status: 422, title: 'Validation Failed' },
+  EMAIL_DOMAIN_NOT_ALLOWED: { status: 422, title: 'Validation Failed' },
+  EMAIL_LIMIT_EXCEEDED: { status: 429, title: 'Too Many Requests' },
+  EMAIL_RESEND_TOO_SOON: { status: 429, title: 'Too Many Requests' },
 } as const satisfies Record<string, ErrorDefinition>;
 
 export type ErrorCode = keyof typeof ERROR_CODES;

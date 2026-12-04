@@ -76,4 +76,17 @@ describe('log scrubber (B13 / A09)', () => {
     value.self = value;
     expect(JSON.stringify(scrubValue(value))).toContain('circular');
   });
+
+  it('redacts SMTP credentials wherever they appear', () => {
+    const password = 'a7f3c91e5b2d8046';
+    expect(scrubString(`SMTP_PASSWORD=${password}`)).not.toContain(password);
+    expect(scrubString(`smtpPassword: ${password}`)).not.toContain(password);
+
+    const scrubbed = scrubValue({ smtpPassword: password, smtpHost: 'smtp.example.com' }) as Record<
+      string,
+      unknown
+    >;
+    expect(scrubbed.smtpPassword).not.toContain(password);
+    expect(scrubbed.smtpHost).toBe('smtp.example.com');
+  });
 });

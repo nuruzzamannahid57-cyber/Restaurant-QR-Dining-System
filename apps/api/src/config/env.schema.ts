@@ -33,6 +33,49 @@ export interface PaymentsConfig {
   readonly returnBaseUrl: string;
 }
 
+export interface MailSmtpConfig {
+  readonly host: string;
+  readonly port: number;
+  /** Implicit TLS (465). False selects STARTTLS, which is required, never optional. */
+  readonly secure: boolean;
+  readonly user: string;
+  readonly password: string;
+  readonly fromName: string;
+  readonly fromAddress: string;
+  readonly replyTo: string | null;
+}
+
+export interface MailConfig {
+  /** `recording` is the test transport. It is never the default outside a test run. */
+  readonly transport: 'smtp' | 'recording';
+  /** Present only for the SMTP transport. */
+  readonly smtp: MailSmtpConfig | null;
+  readonly dailyLimit: number;
+  readonly maxAttempts: number;
+  readonly resendIntervalSeconds: number;
+  readonly sendsPerBill: number;
+  readonly sendsPerHour: number;
+  /**
+   * Domains the e-bill refuses. Throwaway addresses are where a spam run wants the
+   * mail to land, and a bill is only useful to somebody who can still read it later.
+   */
+  readonly blockedDomains: readonly string[];
+}
+
+export interface PaymentVelocityConfig {
+  readonly windowMinutes: number;
+  /** Off-site: every attempt from one address. */
+  readonly maxAttempts: number;
+  /** Venue: failed attempts per device before that device alone is blocked. */
+  readonly venueDeviceFailureLimit: number;
+  /** Venue: attempts per table — generous, it bounds one table, not the room. */
+  readonly venueTableMaxAttempts: number;
+  /** Venue: attempts across the whole room. Crossing it alerts, it never blocks. */
+  readonly venueCeilingAttempts: number;
+  /** Venue: failed attempts across the room before an admin alert. */
+  readonly venueFailureAlert: number;
+}
+
 export interface AppConfig {
   readonly nodeEnv: NodeEnv;
   readonly isProduction: boolean;
@@ -63,7 +106,10 @@ export interface AppConfig {
   readonly totpIssuer: string;
   readonly adminIpAllowlistEnabled: boolean;
   readonly payments: PaymentsConfig;
-  readonly paymentVelocity: { readonly windowMinutes: number; readonly maxAttempts: number };
+  readonly paymentVelocity: PaymentVelocityConfig;
+  readonly mail: MailConfig;
+  /** Where the downloaded settlement reports live, one JSON per provider and day. */
+  readonly settlementReportDir: string;
 }
 
 export class ConfigValidationError extends Error {
@@ -203,7 +249,31 @@ const envSchema = z.object({
   SSLCOMMERZ_SANDBOX: booleanish(undefined),
   PAYMENT_VELOCITY_WINDOW_MINUTES: intFromEnv(60, 1, 1440),
   PAYMENT_VELOCITY_MAX_ATTEMPTS: intFromEnv(20, 1, 1000),
+  PAYMENT_VENUE_DEVICE_FAILURES: intFromEnv(3, 1, 50),
+  PAYMENT_VENUE_TABLE_ATTEMPTS: intFromEnv(60, 1, 10_000),
+  PAYMENT_VENUE_CEILING_ATTEMPTS: intFromEnv(500, 10, 100_000),
+  PAYMENT_VENUE_FAILURE_ALERT: intFromEnv(20, 1, 10_000),
   PAYMENT_RETURN_BASE_URL: z.string().optional(),
+  // Mail. The e-bill goes out from the restaurant's own mailbox over SMTP: no
+  // third-party email service sits between the guest and the restaurant.
+  MAIL_TRANSPORT: z.enum(['smtp', 'recording']).optional(),
+  SMTP_HOST: z.string().optional(),
+  SMTP_PORT: intFromEnv(587, 1, 65_535),
+  SMTP_SECURE: booleanish(undefined),
+  SMTP_USER: z.string().optional(),
+  SMTP_PASSWORD: z.string().optional(),
+  MAIL_FROM_NAME: z.string().optional(),
+  MAIL_FROM_ADDRESS: z.string().optional(),
+  MAIL_REPLY_TO: z.string().optional(),
+  MAIL_DAILY_LIMIT: intFromEnv(200, 1, 10_000),
+  MAIL_MAX_ATTEMPTS: intFromEnv(5, 1, 20),
+  MAIL_RESEND_INTERVAL_SECONDS: intFromEnv(600, 1, 86_400),
+  MAIL_SENDS_PER_BILL: intFromEnv(2, 1, 5),
+  MAIL_SENDS_PER_HOUR: intFromEnv(5, 1, 100),
+  // Optional: replaces the built-in throwaway-domain list when set.
+  MAIL_BLOCKED_DOMAINS: csv,
+  // Reconciliation reads a file an admin downloaded from the aggregator's panel.
+  SETTLEMENT_REPORT_DIR: z.string().optional(),
 });
 
 const MIN_PRODUCTION_ARGON2_MEMORY_KIB = 47_104; // OWASP floor for argon2id (46 MiB)
@@ -307,6 +377,128 @@ function validatePayments(
   };
 }
 
+/**
+ * Throwaway providers. Not a security boundary — a determined sender uses their own
+ * domain — but it stops the e-bill being used to fill a disposable inbox.
+ */
+const DEFAULT_BLOCKED_MAIL_DOMAINS = [
+  'mailinator.com',
+  'guerrillamail.com',
+  '10minutemail.com',
+  'tempmail.com',
+  'yopmail.com',
+  'trashmail.com',
+];
+
+const MAIL_ADDRESS = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{2,63})+$/;
+
+/**
+ * Mail configuration, fail closed (D-39).
+ *
+ * The transport is never guessed. Production must say `smtp` and carry the mailbox
+ * credentials; `recording` is a test double and is refused there. Outside production
+ * there is still no default: a development machine has to say which transport it
+ * wants, which is what keeps the recorder from quietly becoming what ships.
+ */
+function validateMail(
+  e: {
+    MAIL_TRANSPORT?: 'smtp' | 'recording';
+    SMTP_HOST?: string;
+    SMTP_PORT: number;
+    SMTP_SECURE?: boolean;
+    SMTP_USER?: string;
+    SMTP_PASSWORD?: string;
+    MAIL_FROM_NAME?: string;
+    MAIL_FROM_ADDRESS?: string;
+    MAIL_REPLY_TO?: string;
+    MAIL_DAILY_LIMIT: number;
+    MAIL_MAX_ATTEMPTS: number;
+    MAIL_RESEND_INTERVAL_SECONDS: number;
+    MAIL_SENDS_PER_BILL: number;
+    MAIL_SENDS_PER_HOUR: number;
+    MAIL_BLOCKED_DOMAINS: readonly string[];
+  },
+  isProduction: boolean,
+  isTest: boolean,
+  problems: string[],
+): MailConfig {
+  let transport = e.MAIL_TRANSPORT ?? (isTest ? 'recording' : undefined);
+
+  if (!transport) {
+    problems.push(
+      isProduction
+        ? 'MAIL_TRANSPORT is required in production and must be "smtp"'
+        : 'MAIL_TRANSPORT must be set explicitly: "smtp" to send, or "recording" for local work',
+    );
+    transport = 'smtp';
+  }
+
+  if (isProduction && transport === 'recording') {
+    problems.push('MAIL_TRANSPORT=recording is a test transport and cannot be used in production');
+  }
+
+  let smtp: MailSmtpConfig | null = null;
+  if (transport === 'smtp') {
+    if (!e.SMTP_HOST) problems.push('SMTP_HOST is required when MAIL_TRANSPORT=smtp');
+    if (!e.SMTP_USER) problems.push('SMTP_USER is required when MAIL_TRANSPORT=smtp');
+    if (!e.SMTP_PASSWORD) {
+      problems.push('SMTP_PASSWORD is required when MAIL_TRANSPORT=smtp');
+    } else {
+      problems.push(...inspectSecret('SMTP_PASSWORD', e.SMTP_PASSWORD, { minLength: 8 }));
+    }
+    if (e.SMTP_SECURE === undefined) {
+      problems.push(
+        'SMTP_SECURE must be set: true for implicit TLS on 465, false for STARTTLS on 587',
+      );
+    }
+    if (e.SMTP_SECURE === false && e.SMTP_PORT === 465) {
+      problems.push('SMTP_PORT=465 expects SMTP_SECURE=true (implicit TLS)');
+    }
+    if (e.SMTP_SECURE === true && e.SMTP_PORT === 587) {
+      problems.push('SMTP_PORT=587 expects SMTP_SECURE=false (STARTTLS)');
+    }
+    if (!e.MAIL_FROM_NAME || e.MAIL_FROM_NAME.trim().length === 0) {
+      problems.push('MAIL_FROM_NAME is required when MAIL_TRANSPORT=smtp');
+    } else if (/[\r\n]/.test(e.MAIL_FROM_NAME)) {
+      problems.push('MAIL_FROM_NAME must not contain line breaks');
+    }
+    if (!e.MAIL_FROM_ADDRESS) {
+      problems.push('MAIL_FROM_ADDRESS is required when MAIL_TRANSPORT=smtp');
+    } else if (!MAIL_ADDRESS.test(e.MAIL_FROM_ADDRESS)) {
+      problems.push('MAIL_FROM_ADDRESS must be a bare email address');
+    }
+    if (e.MAIL_REPLY_TO && !MAIL_ADDRESS.test(e.MAIL_REPLY_TO)) {
+      problems.push('MAIL_REPLY_TO must be a bare email address');
+    }
+
+    smtp = {
+      host: e.SMTP_HOST ?? '',
+      port: e.SMTP_PORT,
+      secure: e.SMTP_SECURE ?? true,
+      user: e.SMTP_USER ?? '',
+      password: e.SMTP_PASSWORD ?? '',
+      fromName: (e.MAIL_FROM_NAME ?? '').trim(),
+      fromAddress: e.MAIL_FROM_ADDRESS ?? '',
+      replyTo: e.MAIL_REPLY_TO ?? null,
+    };
+  }
+
+  return Object.freeze({
+    transport,
+    smtp,
+    dailyLimit: e.MAIL_DAILY_LIMIT,
+    maxAttempts: e.MAIL_MAX_ATTEMPTS,
+    resendIntervalSeconds: e.MAIL_RESEND_INTERVAL_SECONDS,
+    sendsPerBill: e.MAIL_SENDS_PER_BILL,
+    sendsPerHour: e.MAIL_SENDS_PER_HOUR,
+    blockedDomains: Object.freeze(
+      e.MAIL_BLOCKED_DOMAINS.length > 0
+        ? [...e.MAIL_BLOCKED_DOMAINS]
+        : [...DEFAULT_BLOCKED_MAIL_DOMAINS],
+    ),
+  });
+}
+
 function decodeKey(raw: string, problems: string[]): Buffer {
   const candidates: Buffer[] = [];
   if (/^[0-9a-fA-F]{64}$/.test(raw)) candidates.push(Buffer.from(raw, 'hex'));
@@ -394,6 +586,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const cookieSecure = e.COOKIE_SECURE ?? isProduction;
 
   const payments = validatePayments(e, isProduction, problems);
+  const mail = validateMail(e, isProduction, isTest, problems);
 
   if (problems.length > 0) throw new ConfigValidationError(problems);
 
@@ -427,9 +620,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     totpIssuer: e.TOTP_ISSUER,
     adminIpAllowlistEnabled: e.ADMIN_IP_ALLOWLIST_ENABLED ?? false,
     payments,
-    paymentVelocity: {
+    paymentVelocity: Object.freeze({
       windowMinutes: e.PAYMENT_VELOCITY_WINDOW_MINUTES,
       maxAttempts: e.PAYMENT_VELOCITY_MAX_ATTEMPTS,
-    },
+      venueDeviceFailureLimit: e.PAYMENT_VENUE_DEVICE_FAILURES,
+      venueTableMaxAttempts: e.PAYMENT_VENUE_TABLE_ATTEMPTS,
+      venueCeilingAttempts: e.PAYMENT_VENUE_CEILING_ATTEMPTS,
+      venueFailureAlert: e.PAYMENT_VENUE_FAILURE_ALERT,
+    }),
+    mail,
+    settlementReportDir: e.SETTLEMENT_REPORT_DIR ?? './settlement-reports',
   });
 }

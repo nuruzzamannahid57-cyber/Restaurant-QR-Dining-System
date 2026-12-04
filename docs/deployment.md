@@ -273,5 +273,15 @@ closed and how `val_id` differs from `tran_id`.
   The 02:00 UTC job reconciles yesterday and alerts on any reference-level mismatch; a missing
   file is a `FAILED` run with an alert, never a clean one. Admins can also paste a report into
   `POST /admin/reconciliation/run`.
-- `PAYMENT_VELOCITY_WINDOW_MINUTES` / `PAYMENT_VELOCITY_MAX_ATTEMPTS` — per client address,
-  across tables. Tighten these if card testing is suspected; the per-session cap is separate.
+- `PAYMENT_VELOCITY_WINDOW_MINUTES` / `PAYMENT_VELOCITY_MAX_ATTEMPTS` — **off-site** traffic:
+  every attempt from one address, across tables. Tighten these if card testing is suspected;
+  the per-session cap is separate.
+- `PAYMENT_VENUE_DEVICE_FAILURES` (default 3) — failed attempts per device **inside** the
+  venue before that device alone is blocked. `PAYMENT_VENUE_TABLE_ATTEMPTS` (60) bounds one
+  table; `PAYMENT_VENUE_CEILING_ATTEMPTS` (500) and `PAYMENT_VENUE_FAILURE_ALERT` (20) raise
+  an admin alert and **never block the room** — a busy evening must not look like an attack
+  (D-38). The venue network itself is `venueIpRanges` in the settings screen.
+- `MAIL_*` / `SMTP_*` — the e-bill mailbox. **Production refuses to boot** without
+  `MAIL_TRANSPORT=smtp` and a complete mailbox configuration, and refuses
+  `MAIL_TRANSPORT=recording`. `MAIL_DAILY_LIMIT` defers rather than drops when reached.
+  Setup, app passwords and the SPF/DKIM/DMARC records: `docs/email-setup.md` (D-39).

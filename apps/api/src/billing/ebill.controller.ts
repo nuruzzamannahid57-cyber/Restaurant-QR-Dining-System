@@ -23,14 +23,18 @@ export class EbillController {
   ) {}
 
   @Post('email')
-  @HttpCode(200)
+  // 202: the request is recorded and will be sent; the guest does not wait for SMTP.
+  @HttpCode(202)
   @SkipCsrf()
   @RateLimit({ name: 'guest.bill_email', primary: { scope: 'ip', burst: 5, windowSeconds: 300 } })
   async email(
     @Headers(SESSION_TOKEN_HEADER) sessionToken: string | undefined,
+    @Headers('x-device-id') deviceId: string | undefined,
     @Body(new ZodBody(emailSchema)) body: { email: string },
   ) {
     const { session } = await this.sessions.requireSession(sessionToken);
-    return this.ebill.emailBill(session.id, session.tableId, body.email);
+    return this.ebill.emailBill(session.id, session.tableId, body.email, {
+      deviceKey: deviceId ?? null,
+    });
   }
 }

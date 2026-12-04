@@ -82,7 +82,81 @@ If SSLCommerz has changed a field or a status value, update the fixture in the
 same commit as the adapter change — the fixture is the record of what the outside
 world actually sends.
 
-## 6. Turning it on for production
+## 6. The daily settlement report
+
+Reconciliation compares our settled payments against the aggregator's own record,
+**by reference** — never by total, because two offsetting errors cancel in a total
+([D-36](decisions.md)). SSLCommerz does not push that record to us, so it is a file a
+human downloads and drops on disk.
+
+### Where it comes from
+
+1. Sign in to the SSLCommerz **merchant panel** with the store's merchant account
+   (not the sandbox account, once you are live).
+2. Open **Transactions → Transaction Search** (labelled _Transactions_ or _Reports_
+   depending on panel version) and filter to **yesterday**, in Asia/Dhaka. The panel
+   reports in local time; our reconciliation day is UTC, so use the _settlement date_
+   column rather than the day the guest paid.
+3. Export as **CSV**, then convert to the JSON shape the adapter reads — one object per
+   transaction, with the fields the report actually gives you:
+
+```json
+[
+  {
+    "reference": "qrd_1a2b3c4d_lx8k3n_9f0e1d2c3b4a5f60718293a4b5",
+    "amount": "1250.00",
+    "currency": "BDT",
+    "status": "VALID",
+    "transactionId": "260101123456789",
+    "settledAt": "2026-01-01T18:04:11+06:00"
+  }
+]
+```
+
+`reference` is our `gatewayReference` (the `tran_id` we sent), **not** the aggregator's
+transaction id — that is the whole point of comparing by reference, and it is also the
+one field you must verify after an export, because a spreadsheet round-trip loves to
+drop leading zeros or quote a numeric column.
+
+4. Save it as `SETTLEMENT_REPORT_DIR/<provider>-<YYYY-MM-DD>.json`, for example
+   `settlement-reports/SSLCOMMERZ-2026-01-01.json`, where the date is the **business
+   date** (UTC) the report covers. The adapter reads exactly that name; a file with
+   the wrong name is not "not found", it is _yesterday never arrived_.
+
+### Who uploads it, and when
+
+This is a **named person's daily task**, not a background integration — that is why it
+is written down here rather than assumed:
+
+| Who                                       | When                          | What                                                                                                                              |
+| ----------------------------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Shift supervisor (or the manager on duty) | by **09:00 local**, every day | download yesterday's report, convert, save under `SETTLEMENT_REPORT_DIR`                                                          |
+| Manager                                   | **weekly**                    | read `GET /admin/reconciliation/runs`, confirm no `MISMATCH` row was left unexplained                                             |
+| Whoever runs the deploy                   | **monthly**                   | confirm the folder is backed up with the rest of the operational data, and that the credentials for the merchant panel still work |
+
+The daily job runs after **02:00 UTC** and reconciles **yesterday**; an admin can also
+press **Run now** (`POST /admin/reconciliation/run`) with a pasted report, which is what
+to use when the file turns up late. Running it twice for the same day updates the same
+row — the run is keyed by business date, so a late file corrects the earlier `FAILED`
+run instead of creating a second opinion.
+
+### What happens when nobody uploads it
+
+- The day's run is `FAILED` with `sourceFailed: true`, never a clean day it did not
+  check, and it raises `reconciliation.mismatch` (audit, staff broadcast, error log).
+- Separately, **48 hours after the last successfully ingested report**, the job raises
+  `reconciliation.report_overdue` — once a day, in the audit log and on the staff
+  broadcast — because a run of daily failures is exactly the kind of alert that becomes
+  background noise while the person who knew about the upload has left.
+
+Check the age of the last ingested report at any time:
+
+```bash
+curl -s localhost:3000/admin/reconciliation/runs -H "Authorization: Bearer $TOKEN" \
+  | jq '.items[0] | {businessDate, status, finishedAt}'
+```
+
+## 7. Turning it on for production
 
 - `PAYMENT_GATEWAY=sslcommerz`, `SSLCOMMERZ_SANDBOX=false`, live store ID and
   password, and `PAYMENT_RETURN_BASE_URL` set to the public HTTPS origin.

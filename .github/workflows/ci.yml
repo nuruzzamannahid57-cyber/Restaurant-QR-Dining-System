@@ -121,6 +121,16 @@ jobs:
       SSLCOMMERZ_STORE_ID: ci-placeholder-store
       SSLCOMMERZ_SANDBOX: 'false'
       PAYMENT_RETURN_BASE_URL: https://api.ci.invalid
+      # This job runs NODE_ENV=production, and production refuses to boot without a
+      # complete mailbox configuration — the seed loads the same validated config as
+      # the server. The credentials are throwaway; the password is generated below.
+      MAIL_TRANSPORT: smtp
+      SMTP_HOST: mail.ci.invalid
+      SMTP_PORT: '587'
+      SMTP_SECURE: 'false'
+      SMTP_USER: bills@ci.invalid
+      MAIL_FROM_NAME: BhojonDine CI
+      MAIL_FROM_ADDRESS: bills@ci.invalid
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -138,6 +148,7 @@ jobs:
           echo "JWT_SECRET=$(openssl rand -base64 36)" >> "$GITHUB_ENV"
           echo "MFA_ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
           echo "SSLCOMMERZ_STORE_PASSWORD=$(openssl rand -hex 16)" >> "$GITHUB_ENV"
+          echo "SMTP_PASSWORD=$(openssl rand -hex 16)" >> "$GITHUB_ENV"
       - name: Generate Prisma client
         run: npx prisma generate --schema apps/api/prisma/schema.prisma
       - name: Apply the migration SQL

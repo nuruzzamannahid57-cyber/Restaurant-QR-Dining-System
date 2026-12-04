@@ -10,6 +10,8 @@ import { Db } from '../database/db.port';
 import { BillRow, PaymentRow } from '../database/billing.types';
 import { AdminActor } from '../floor/tables.service';
 import { RealtimeBus, STAFF_ROOM, tableRoom } from '../realtime/realtime.bus';
+import { TrafficService } from '../traffic/traffic.service';
+import { PaymentVelocityService } from './velocity.service';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   GatewayLookupError,
@@ -22,9 +24,10 @@ const PAYMENT_WINDOW_MINUTES = 15;
 const FRAUD_WINDOW_MINUTES = 10;
 const FRAUD_MAX_ATTEMPTS = 8;
 /*
- * Velocity limits are per client address, across every table: card-testing walks
- * tables, not just clicks. The numbers live in the validated environment so an
- * operator can tighten them without a deploy of new code.
+ * Velocity limits are split by traffic class in `PaymentVelocityService` (D-38):
+ * the venue is counted per device and per table, and only ever alerts at the room
+ * level; the outside world keeps the strict per-address cap. The numbers live in
+ * the validated environment so an operator can tighten them without a deploy.
  */
 
 export interface PaymentView {
@@ -59,8 +62,6 @@ export interface PaymentView {
 @Injectable()
 export class PaymentsService {
   private readonly logger = new Logger(PaymentsService.name);
-  /** ip → timestamps of payment attempts inside the velocity window. */
-  private readonly ipAttempts = new Map<string, number[]>();
 
   constructor(
     @Inject(DB) private readonly db: Db,
@@ -69,6 +70,8 @@ export class PaymentsService {
     private readonly config: AppConfigService,
     private readonly audit: AuditService,
     private readonly bus: RealtimeBus,
+    private readonly traffic: TrafficService,
+    private readonly velocity: PaymentVelocityService,
   ) {}
 
   async start(
@@ -81,7 +84,13 @@ export class PaymentsService {
       splitShareIndex?: number | null;
       splitShareCount?: number | null;
     },
-    options: { returnUrl?: string; failUrl?: string; cancelUrl?: string; ip?: string | null } = {},
+    options: {
+      returnUrl?: string;
+      failUrl?: string;
+      cancelUrl?: string;
+      ip?: string | null;
+      deviceId?: string | null;
+    } = {},
   ): Promise<PaymentView> {
     const billView = await this.billing.forSession(sessionId, tableId);
     const bill = (await this.db.bills.byId(billView.id)) as BillRow;
@@ -96,8 +105,6 @@ export class PaymentsService {
     if (toPaisa(amount) <= 0)
       throw new ApiError('BILL_ALREADY_PAID', 'There is nothing left to pay.');
 
-    this.enforceVelocity(options.ip ?? null);
-
     const existing = await this.db.payments.byIdempotencyKey(body.idempotencyKey);
     if (existing) {
       // Same key, same intent: return the original. A different amount or bill
@@ -111,6 +118,16 @@ export class PaymentsService {
       return this.toView(existing, null);
     }
 
+    // Admitted *after* the idempotency check: a client that retries a request has not
+    // made a second attempt, and should not spend its budget as if it had.
+    const identity = {
+      sessionId,
+      tableId,
+      deviceKey: PaymentVelocityService.deviceKeyOf(options.deviceId, sessionId),
+      ip: options.ip ?? null,
+      venue: this.traffic.classify(options.ip ?? null) === 'VENUE',
+    };
+    await this.velocity.admit(identity);
     await this.enforceFraudLimits(sessionId);
 
     const cash = body.method === 'CASH';
@@ -148,6 +165,7 @@ export class PaymentsService {
       gatewayCurrency: null,
       amountMatches: null,
     });
+    this.velocity.remember(payment.id, identity);
 
     let redirectUrl: string | null = null;
     if (!cash) {
@@ -212,6 +230,7 @@ export class PaymentsService {
       throw new ApiError('PAYMENT_EXPIRED', 'This cash request has expired.');
     }
 
+    this.velocity.recordSuccess(paymentId);
     const confirmed = await this.db.payments.update(paymentId, {
       status: 'SUCCESS',
       confirmedById: actor.id,
@@ -387,6 +406,7 @@ export class PaymentsService {
         gatewayTransactionId: transaction.transactionId,
         gatewayPayload: transaction.raw,
       });
+      await this.velocity.recordFailure(current.id);
       await this.audit.record({
         action: 'payment.mismatch',
         entity: 'Payment',
@@ -411,9 +431,11 @@ export class PaymentsService {
         gatewayPayload: transaction.raw,
         failureReason: transaction.status === 'FAILED' ? 'gateway reported failure' : null,
       });
+      if (transaction.status === 'FAILED') await this.velocity.recordFailure(current.id);
       return false;
     }
 
+    this.velocity.recordSuccess(current.id);
     const settled = await this.db.payments.update(current.id, {
       status: 'SUCCESS',
       gatewayTransactionId: transaction.transactionId,
@@ -450,28 +472,6 @@ export class PaymentsService {
       status: fullyPaid ? 'PAID' : 'PARTIALLY_PAID',
       paidAt: fullyPaid ? new Date() : bill.paidAt,
     });
-  }
-
-  /**
-   * Velocity limit across tables. The per-session cap stops a guest hammering one
-   * bill; this stops a script cycling tables (or a stolen token list) from turning
-   * the venue into a card-testing proxy. Counted per client address, sliding hour.
-   */
-  private enforceVelocity(ip: string | null): void {
-    if (!ip) return;
-    const now = Date.now();
-    const { windowMinutes, maxAttempts } = this.config.all.paymentVelocity;
-    const windowStart = now - windowMinutes * 60_000;
-    const hits = (this.ipAttempts.get(ip) ?? []).filter((at) => at >= windowStart);
-    if (hits.length >= maxAttempts) {
-      this.logger.warn('payment velocity limit hit', { attempts: hits.length });
-      throw new ApiError(
-        'PAYMENT_LIMIT_EXCEEDED',
-        'Too many payment attempts from this device. Ask a waiter for help.',
-      );
-    }
-    hits.push(now);
-    this.ipAttempts.set(ip, hits);
   }
 
   private async enforceFraudLimits(sessionId: string): Promise<void> {

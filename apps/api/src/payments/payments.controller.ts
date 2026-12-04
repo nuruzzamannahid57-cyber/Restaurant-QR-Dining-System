@@ -45,14 +45,17 @@ export class GuestPaymentsController {
   @SkipCsrf()
   @RateLimit({
     name: 'guest.payment_start',
-    // The per-address velocity guard inside the service is the binding limit for
-    // repeated attempts; this ceiling only stops a single-request flood.
-    primary: { scope: 'ip', burst: 30, windowSeconds: 60 },
+    // A flood ceiling, not a fairness control. The whole room shares one public
+    // address, so this number has to clear a busy hour (forty tables paying at once
+    // is normal trade); *who* may pay is decided by `PaymentVelocityService`, which
+    // counts per session, per table and — for failures — per device (D-38).
+    primary: { scope: 'ip', burst: 120, windowSeconds: 60 },
     offSite: { scope: 'ip', burst: 30, windowSeconds: 60 },
   })
   async start(
     @Headers(SESSION_TOKEN_HEADER) sessionToken: string | undefined,
     @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Headers('x-device-id') deviceId: string | undefined,
     @Body(new ZodBody(startSchema))
     body: {
       method: 'BKASH' | 'NAGAD' | 'ROCKET' | 'BANK' | 'CARD' | 'CASH';
@@ -69,7 +72,7 @@ export class GuestPaymentsController {
       session.id,
       session.tableId,
       { ...body, idempotencyKey },
-      { ip: currentContext()?.clientIp ?? null },
+      { ip: currentContext()?.clientIp ?? null, deviceId: deviceId ?? null },
     );
   }
 

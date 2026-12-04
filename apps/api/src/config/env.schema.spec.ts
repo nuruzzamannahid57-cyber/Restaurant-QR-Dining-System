@@ -17,6 +17,8 @@ function env(overrides: Record<string, string | undefined> = {}): NodeJS.Process
     DATABASE_URL: 'postgresql://user:pass@localhost:5432/db',
     PAYMENT_GATEWAY: 'mock',
     MOCK_GATEWAY_SECRET: STRONG_MOCK_SECRET,
+    // Development has no mail default either; the recorder is asked for by name.
+    MAIL_TRANSPORT: 'recording',
     ...overrides,
   } as NodeJS.ProcessEnv;
 }
@@ -31,8 +33,20 @@ function problemsFor(overrides: Record<string, string | undefined>): string[] {
   return [];
 }
 
+const SMTP_CONFIG = {
+  MAIL_TRANSPORT: 'smtp',
+  SMTP_HOST: 'smtp.bhojondine.com',
+  SMTP_PORT: '587',
+  SMTP_SECURE: 'false',
+  SMTP_USER: 'bills@bhojondine.com',
+  SMTP_PASSWORD: 'a7f3c91e5b2d8046',
+  MAIL_FROM_NAME: 'BhojonDine',
+  MAIL_FROM_ADDRESS: 'bills@bhojondine.com',
+};
+
 function productionEnv(overrides: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
   return env({
+    ...SMTP_CONFIG,
     NODE_ENV: 'production',
     CORS_ORIGINS: 'https://app.bhojondine.com',
     PAYMENT_RETURN_BASE_URL: 'https://api.bhojondine.com',
@@ -214,5 +228,80 @@ describe('environment validation (fail fast, never echo values)', () => {
   it('inspects a secret without leaking it in the message', () => {
     const problems = inspectSecret('API_KEY', 'hunter2');
     expect(problems.join(' ')).not.toContain('hunter2');
+  });
+});
+
+describe('mail configuration fails closed (D-39)', () => {
+  it('accepts a production SMTP mailbox', () => {
+    const config = loadConfig(productionEnv());
+    expect(config.mail.transport).toBe('smtp');
+    expect(config.mail.smtp).toMatchObject({
+      host: 'smtp.bhojondine.com',
+      port: 587,
+      secure: false,
+      fromAddress: 'bills@bhojondine.com',
+    });
+    expect(config.mail.smtp?.replyTo).toBeNull();
+  });
+
+  it('refuses to boot in production without mailbox configuration', () => {
+    const problems = problemsOf(
+      productionEnv({
+        MAIL_TRANSPORT: undefined,
+        SMTP_HOST: undefined,
+        SMTP_USER: undefined,
+        SMTP_PASSWORD: undefined,
+        SMTP_SECURE: undefined,
+        MAIL_FROM_NAME: undefined,
+        MAIL_FROM_ADDRESS: undefined,
+      }),
+    );
+    expect(problems.join('\n')).toContain('MAIL_TRANSPORT is required in production');
+  });
+
+  it('refuses the recording transport in production', () => {
+    const problems = problemsOf(productionEnv({ MAIL_TRANSPORT: 'recording' }));
+    expect(problems.join('\n')).toContain('MAIL_TRANSPORT=recording is a test transport');
+  });
+
+  it('refuses an SMTP transport that is missing its identity or TLS choice', () => {
+    const problems = problemsOf(
+      productionEnv({
+        SMTP_PASSWORD: undefined,
+        MAIL_FROM_ADDRESS: undefined,
+        SMTP_SECURE: undefined,
+      }),
+    ).join('\n');
+    expect(problems).toContain('SMTP_PASSWORD is required');
+    expect(problems).toContain('MAIL_FROM_ADDRESS is required');
+    expect(problems).toContain('SMTP_SECURE must be set');
+  });
+
+  it('refuses a port and TLS mode that contradict each other', () => {
+    const problems = problemsOf(productionEnv({ SMTP_PORT: '465', SMTP_SECURE: 'false' })).join(
+      '\n',
+    );
+    expect(problems).toContain('SMTP_PORT=465 expects SMTP_SECURE=true');
+  });
+
+  it('defaults to the recorder in tests and never outside them', () => {
+    const testConfig = loadConfig(env({ NODE_ENV: 'test', MAIL_TRANSPORT: undefined }));
+    expect(testConfig.mail.transport).toBe('recording');
+    expect(testConfig.mail.smtp).toBeNull();
+
+    // Development has no default: a developer must say which transport they want.
+    const development = problemsOf(env({ MAIL_TRANSPORT: undefined })).join('\n');
+    expect(development).toContain('MAIL_TRANSPORT must be set explicitly');
+  });
+
+  it('rejects a header-shaped display name and a bare-address reply-to', () => {
+    const problems = problemsOf(
+      productionEnv({
+        MAIL_FROM_NAME: 'BhojonDine\r\nBcc: attacker@example.com',
+        MAIL_REPLY_TO: 'not an address',
+      }),
+    ).join('\n');
+    expect(problems).toContain('MAIL_FROM_NAME must not contain line breaks');
+    expect(problems).toContain('MAIL_REPLY_TO must be a bare email address');
   });
 });

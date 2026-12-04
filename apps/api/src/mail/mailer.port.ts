@@ -12,5 +12,7 @@ export interface SentMail {
 export const MAILER = Symbol('MAILER');
 
 export interface MailerPort {
+  /** Recorded on the delivery row, so an operator can tell which transport sent it. */
+  readonly provider: string;
   send(mail: OutgoingMail): Promise<SentMail>;
 }
