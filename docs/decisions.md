@@ -70,7 +70,8 @@ Displayed with a range, not false precision. Out of scope for v1: per-cook routi
 **Concern:** the round-1 design printed a 4-digit PIN on the card **beside the QR**. One photo captured both secrets, and "valid all day" meant a code overheard at lunch worked at dinner. The card was self-defeating.
 
 **Decision:**
-- **Default path is staff-open.** A waiter or cashier taps *Open table* when the party is seated → `table_session(origin = STAFF_OPEN)`. Nothing is printed, nothing is reused.
+
+- **Default path is staff-open.** A waiter or cashier taps _Open table_ when the party is seated → `table_session(origin = STAFF_OPEN)`. Nothing is printed, nothing is reused.
 - **Fallback path is a per-seating code:** **6 digits**, `crypto.randomInt`, **argon2id** hash in `table_sessions.activation_pin_hash`, **single-use** (`activation_pin_used_at`), **15-minute TTL** (`activation_pin_expires_at`, `pin_ttl_minutes`), bound to that seating only.
 - The code is displayed **only on the waiter/cashier console**, issued by a named staff member (`activation_pin_issued_by_id`), given verbally or on a slip. It is **never** printed on the card and **never** logged.
 - `allow_guest_pin_activation` lets an operator turn the fallback off entirely; `allow_staff_open_table` stays on for both modes.
@@ -83,10 +84,11 @@ Displayed with a range, not false precision. Out of scope for v1: per-cook routi
 **Concern:** a per-table lockout is a remote DoS primitive — an attacker at home sprays wrong PINs at table 7 and locks the real guests out of ordering.
 
 **Decision:** counters at three scopes with different authority.
+
 - **Per IP** (`activation_attempts.ip_hash`, HMAC not raw): `activation_max_attempts_per_ip` (10/hour) + **exponential backoff** (`activation_backoff_base_seconds` doubling to 60 s, returned as `Retry-After`). This is where an attacker is actually stopped.
 - **Per table** (`dining_tables.activation_fail_count` / `activation_locked_until`): raised **only by attempts from an IP already associated with that table** (the IP that activated it earlier, or the venue network), capped at `activation_table_lock_minutes` (5). A foreign IP can therefore never lock a table.
 - **Per attempt record** (`activation_attempts`): full history with outcome (`SUCCESS`, `WRONG_PIN`, `EXPIRED_PIN`, `ALREADY_USED`, `LOCKED`, `RATE_LIMITED`) for alerts and forensics.
-- **One-tap staff recovery:** waiter/cashier console action *Clear lock / re-issue PIN* resets table counters and mints a fresh seating code, audited (`auth.lock_cleared`, `auth.pin_reissued`).
+- **One-tap staff recovery:** waiter/cashier console action _Clear lock / re-issue PIN_ resets table counters and mints a fresh seating code, audited (`auth.lock_cleared`, `auth.pin_reissued`).
 - **No CAPTCHA.** A proof-of-work/CAPTCHA in front of a 1-in-10⁶ single-use code that expires in 15 minutes adds no meaningful protection over an attempt ceiling, and it degrades a seated guest on 3G. Backoff + per-IP caps + short TTL are the control; this deviation is recorded in security.md §6.
 
 **Where:** `DiningTable.activation*`, `ActivationAttempt`, `RestaurantSettings.activation*`, security.md §4.5 (D2), architecture.md §4.
@@ -96,6 +98,7 @@ Displayed with a range, not false precision. Out of scope for v1: per-cook routi
 **Concern:** a single stolen staff password gives full money-moving capability; 2FA that is "available" is 2FA that is off.
 
 **Decision:** TOTP (RFC 6238) enforced for **every staff role** — `ADMIN`, `CASHIER`, `WAITER`, `KITCHEN` — with no role exemption.
+
 - `mfaRequired` is true for all staff accounts; a password alone never yields a session. `ADMIN`/`CASHIER` mattered most (money), but a waiter account can void a line and a kitchen account can mark food served: every role can move a table or a bill, so every role gets a second factor. Shared shift devices are the reason this was once scoped to two roles; the friction is paid once per device per shift, not per action.
 - **First-enrolment grace window** (`RestaurantSettings.mfaEnrolmentGraceHours`, default **72 h**, 0–168): a new or MFA-reset account gets `User.mfaGraceEndsAt = now + grace`. Inside the window a password login returns a challenge with `mfaEnrolmentRequired: true` and **no access token** — only `/auth/mfa/enroll` and `/auth/mfa/confirm` accept that state. After it, login fails closed with **403 `MFA_ENROLMENT_REQUIRED`** until enrolment is confirmed. Grace is per account, never per role, and an admin can set it to 0 to require enrolment before a first session.
 - `mfaRecoveryCodes` (argon2id hashes, single use, all invalidated when the last one is used or MFA is reset).
@@ -111,6 +114,7 @@ Displayed with a range, not false precision. Out of scope for v1: per-cook routi
 **Concern:** weak hashing, long-lived tokens, and refresh tokens that never die.
 
 **Decision:**
+
 - **argon2id** (m=64 MiB, t=3, p=1) for passwords, PINs and recovery codes; params stored alongside the hash so they can be raised without invalidating accounts.
 - **12-character minimum**, breach-list check (k-anonymity range query, no password leaves the server in clear), no composition rules, no rotation schedule (NIST-style).
 - **JWT**: algorithm **pinned** (`HS256` verify with explicit alg allowlist — never `none`, never algorithm taken from the header), **10-minute** access tokens carrying `sub`, `role`, `jti`; **rotating refresh** (7 days) with **reuse detection**: presenting a rotated token revokes the entire `familyId`.
@@ -124,9 +128,10 @@ Displayed with a range, not false precision. Out of scope for v1: per-cook routi
 **Concern:** credential stuffing and timing-based account discovery.
 
 **Decision:** three layers, with the **composite key as the primary limit**:
+
 1. **Account + IP pair** (`scope: account_ip`, 5 attempts / 5 min) — the primary limit. Failures against `cashier@` never slow `waiter2@` signing in from the same address, and vice versa. Applies to `/auth/login`, `/auth/mfa/verify` and (as `session_ip`) `/auth/refresh`.
 2. **Per-IP ceiling** — coarse second layer: strict off-site (10 / 5 min) and **looser for venue traffic** (**20 logins / min**), because a venue address legitimately carries a shift change, several terminals and the office PC at once. 20/min clears an eight-person shift change inside ten seconds and still bounds a scripted flood from one address; the same ceiling applies to `/auth/mfa/verify`, since every login now has two halves (D-09). It exists to stop a flood, never to arbitrate one account.
-3. **Per-account lockout with exponential backoff** — the real anti-guessing control. `users.failed_login_count` + `locked_until` follow the *account* regardless of address, so rotating IPs buys an attacker nothing. Short, self-clearing, clearable by a user-administering role, audited and alerted on spikes.
+3. **Per-account lockout with exponential backoff** — the real anti-guessing control. `users.failed_login_count` + `locked_until` follow the _account_ regardless of address, so rotating IPs buys an attacker nothing. Short, self-clearing, clearable by a user-administering role, audited and alerted on spikes.
 
 Also **generic** `INVALID_CREDENTIALS` for both wrong password and unknown email, with the same code path cost (dummy argon2id verify for unknown users so timing is uniform), and no "this email exists" anywhere (password reset is admin-initiated only).
 
@@ -137,6 +142,7 @@ Also **generic** `INVALID_CREDENTIALS` for both wrong password and unknown email
 **Concern:** amount tampering, double payment, forged/replayed callbacks, refund abuse, card-data exposure.
 
 **Decision:**
+
 - **Hosted checkout only** (SAQ A). We never render a card field; no PAN, CVV or wallet credential reaches our servers, logs or error reports. A log **scrubber** and a CI test fail the build if PAN-like data appears.
 - **Money is always computed server-side** from `order_items` + bill snapshot; a client-sent amount is compared and rejected with `AMOUNT_MISMATCH` (logged as an anomaly). `payments.gateway_amount/gateway_currency/amount_matches` record what the aggregator asserted.
 - **Webhook/IPN**: signature verification, timestamp tolerance, server-side **re-query** of the aggregator (never trust the callback body alone), match on transaction id + amount + currency + bill, raw-body capture, optional source-IP allowlist, and a **replay store** (`processed_webhook_events` unique on `(provider, external_event_id)`) inserted before any state change.
@@ -153,6 +159,7 @@ Also **generic** `INVALID_CREDENTIALS` for both wrong password and unknown email
 **Concern:** an image upload is the classic trojan/polyglot route into the admin UI and the guest browser.
 
 **Decision:** menu images only (no documents, no SVG).
+
 - Allow-list by **magic bytes** (JPEG/PNG/WebP), never by extension or `Content-Type`; `uploads.declaredType` vs `detectedType` recorded and mismatches rejected.
 - Size cap (5 MB), pixel-dimension cap, **re-encode with sharp** (strips EXIF, ICC oddities and embedded payloads), random storage key (no user-controlled path, no traversal).
 - **ClamAV scan** before availability; `uploads.status` moves `PENDING → SCANNING → CLEAN|QUARANTINED|REJECTED`; only `CLEAN` is ever served; quarantined bytes stay in a private bucket.
@@ -166,6 +173,7 @@ Also **generic** `INVALID_CREDENTIALS` for both wrong password and unknown email
 **Concern:** an attacker prints their own QR sticker over the table card and harvests payments or credentials.
 
 **Decision:** make the swap visible and the clone useless.
+
 - Card prints the **full short domain** in plain text (e.g. `qr.bhojondine.com/t/7fA2…`) plus the restaurant name — a guest can see a different domain on the sticker.
 - Guest page header renders **verified** restaurant name, logo and table number from the server before any payment step.
 - Payment only on our domain; redirects restricted to `allowed_payment_hosts`; **no client-supplied redirect URL is ever honoured** (open-redirect protection).
@@ -180,6 +188,7 @@ Also **generic** `INVALID_CREDENTIALS` for both wrong password and unknown email
 **Concern:** an insider who can edit the audit trail can hide fraud.
 
 **Decision:** every money/menu/user/settings change appends a row whose `hash = H(prev_hash ‖ seq ‖ actor ‖ action ‖ entity ‖ before ‖ after ‖ timestamp)`. `seq` is a monotonic `BigInt`; `prevHash` links to the previous row.
+
 - Appends only: the DB role has `INSERT` and `SELECT` on `audit_logs` — no `UPDATE`/`DELETE` grant (migration role can, as break-glass, but that itself is audited and alarmed).
 - A verifier (`GET /admin/audit/verify`) walks the chain and reports the first break.
 - Logs are shipped off-host to an append-only store (deployment.md §7), so deleting the local table is detectable.
@@ -209,6 +218,7 @@ Also **generic** `INVALID_CREDENTIALS` for both wrong password and unknown email
 **Concern:** the cheapest way for an attacker in is an input the code trusts.
 
 **Decision:**
+
 - **Every** REST input validated by zod (shared package) / `class-validator` with `forbidNonWhitelisted`, type/format/length/range checks and UUID validation — unknown fields are rejected, which also kills mass assignment.
 - **Prisma only.** `$queryRawUnsafe` and `$executeRawUnsafe` are banned by an ESLint rule; the only raw SQL permitted is `$queryRaw` with tagged-template bound parameters, and each such use must be listed in security.md §16 with a justification.
 - No `exec`/`spawn`, no `eval`/`new Function`, no dynamic `require`, no string-built SQL/paths/filenames from user input.
@@ -256,6 +266,7 @@ Also **generic** `INVALID_CREDENTIALS` for both wrong password and unknown email
 **Concern:** staff-open activation is the default, but it depends on a waiter noticing a party sitting down. If nobody notices, the guest stares at a browsing-only page and has no way to ask for attention that isn't the louder (and more rate-limited) waiter-call channel. The opposite failure is equally real: a free-text or unthrottled "seat me" button becomes console spam.
 
 **Decision:** a distinct, low-friction request channel with staff as the approver.
+
 - **Guest side:** with no active session, the guest page offers **I'm seated** (`POST /t/{token}/seating-request`, optional party size). It creates a `seating_requests` row (`PENDING`) with `expires_at = now + seating_request_ttl_minutes` (10) and pushes `seating.requested` to the waiter/floor rooms.
 - **Staff side:** the waiter console lists **"Table N — ready to be seated"** oldest-first with request age (and party size when given). **Approve** is one tap → creates the `STAFF_OPEN` session, sets `APPROVED` + `resolved_by_id`/`resolved_at`, emits `seating.approved`. **Decline** sets `DECLINED`. Both are audited (`session.opened_from_request`).
 - **Rate limit:** **1 per 2 minutes per table** (`seating_request_cooldown_seconds`, 120). A repeat inside the window returns the existing pending request rather than creating a second one, so double-taps and two guests at one table can't flood the queue. Per-IP caps apply on top.
@@ -270,13 +281,14 @@ Also **generic** `INVALID_CREDENTIALS` for both wrong password and unknown email
 
 **Concern:** "I'm seated" is cheap to press and cheaper to script. The table cooldown (D-23) caps the rate but not persistence: one device can keep asking for an hour, filling the console with noise and training staff to ignore the queue — the worst outcome for the guests who genuinely need seating. Staff also can't tell a serial requester from a first-time guest, and punishing the table would hit innocent parties.
 
-**Decision:** count strikes against a **budget key**, never against a table as a whole, and show the standing to staff. *(Revised in round 4: the key is an IP for off-site traffic and a device+table for traffic from the venue's own network — see D-25.)*
+**Decision:** count strikes against a **budget key**, never against a table as a whole, and show the standing to staff. _(Revised in round 4: the key is an IP for off-site traffic and a device+table for traffic from the venue's own network — see D-25.)_
+
 - Every request records its `source` (`VENUE` / `OFF_SITE`) and the `budget_key_hash` it was counted against. Standing rows live in `seating_request_budgets`, keyed by `keyType` (`IP_ADDRESS` for off-site, `DEVICE_TABLE` for venue traffic) with `declinedCount`, `expiredCount`, `approvedCount`, `blockedUntil`, `blockReason`, `lastSeenAt`. Addresses are only ever stored as HMACs.
 - **What counts:** `DECLINED` and `EXPIRED` add a strike. An **approval never penalises** and clears any active block — staff confirming a real party is the strongest possible signal.
 - **Threshold:** at `seatingRequestIpStrikeLimit` (default 3) the IP is blocked for `seatingRequestIpBlockMinutes` (default 60) and requests return **429 `SEATING_IP_BLOCKED`** with deliberately generic copy ("ask a member of staff directly") so an attacker learns nothing about the counters.
 - **Staff visibility:** the waiter console shows the requesting IP's standing beside each row — "3 declined · 4 expired" plus a fingerprint prefix (`a1b2c3d4`) — and greys out known serial requesters. The count comes from the same row that drives the block, so what staff see and what the system enforces can never disagree.
 - **Override:** a manager (CASHIER/ADMIN) can lift a block from the console (`DELETE /staff/seating-budgets/{fingerprint}`), which resets the counters for either key type. Audited — a lift is a decision someone owns, and the shared-address case (carrier NAT, or a venue whose ranges aren't configured yet) is exactly when it's needed.
-- **Isolation:** blocking a key never locks the table and never affects other keys. Off-site traffic is blocked per IP; venue traffic is blocked per device+table only (D-25). A shared address that is *not* in `venueIpRanges` (carrier-grade NAT, a guest hotspot) can still see collateral blocking, which is why the override exists, the limit is configurable (set `0` to disable), and a venue that adds its CIDRs stops being keyed by IP at all.
+- **Isolation:** blocking a key never locks the table and never affects other keys. Off-site traffic is blocked per IP; venue traffic is blocked per device+table only (D-25). A shared address that is _not_ in `venueIpRanges` (carrier-grade NAT, a guest hotspot) can still see collateral blocking, which is why the override exists, the limit is configurable (set `0` to disable), and a venue that adds its CIDRs stops being keyed by IP at all.
 - **Retention:** standing rows are pruned after 30 days of inactivity; they exist for abuse control, not for profiling.
 
 **Where:** `SeatingRequestBudget`, `SeatingRequest.source/budgetKeyHash`, `RestaurantSettings.seatingRequestIpStrikeLimit/seatingRequestIpBlockMinutes`, `GET /staff/seating-requests` (`standing` block + on-site-first ordering), `DELETE /staff/seating-budgets/{fingerprint}`, socket `seating.standing_changed`, security.md §4.5 (D9).
@@ -286,13 +298,14 @@ Also **generic** `INVALID_CREDENTIALS` for both wrong password and unknown email
 **Concern:** every IP-keyed control assumes an address belongs to one actor. Inside a restaurant it doesn't: the guest WiFi hands hundreds of devices one public address (often carrier-grade NAT in Dhaka), and the staff VLAN adds a few more. Applied literally, the D-24 seating block, the D-08 activation lockout and the global IP throttle would let **one abusive device throttle the entire venue** — the exact opposite of their intent. A guest who fat-fingers a PIN could stop the next table from activating; a scripted seating spammer could lock out every diner on the WiFi.
 
 **Decision:** classify each request, then choose the key by class.
-- **Classification.** The resolved client address is matched against `RestaurantSettings.venueIpRanges` (CIDR list, admin-editable, audited on change, empty = everything off-site). A match marks the request `source = VENUE`. Classification only ever *relaxes* IP-keyed limits — it never grants access to anything, so forging it buys nothing.
+
+- **Classification.** The resolved client address is matched against `RestaurantSettings.venueIpRanges` (CIDR list, admin-editable, audited on change, empty = everything off-site). A match marks the request `source = VENUE`. Classification only ever _relaxes_ IP-keyed limits — it never grants access to anything, so forging it buys nothing.
 - **Keying.** For venue traffic, every IP-keyed control is replaced by a **`tableId` + device id** key (`X-Device-Id`, a first-party random value stored client-side; falls back to `tableId` alone when absent). Concretely: seating budgets become `DEVICE_TABLE` rows, activation lockout counts per device+table instead of per address, and the global IP throttle plus guest endpoint throttles count per session/table.
-- **Auth is the same problem, one step further.** Staff share the venue address too, so `/auth/login`, `/auth/mfa/verify` and `/auth/refresh` key **primarily on an account (or session) + IP pair** for everyone — that part needs no classification. The per-IP ceiling behind it *is* class-aware: strict off-site, looser for venue traffic (20 logins/min), since it only exists to stop a scripted flood and a shift change is not an attack. Account lockout, which follows the account regardless of address, remains the real control (D-11).
+- **Auth is the same problem, one step further.** Staff share the venue address too, so `/auth/login`, `/auth/mfa/verify` and `/auth/refresh` key **primarily on an account (or session) + IP pair** for everyone — that part needs no classification. The per-IP ceiling behind it _is_ class-aware: strict off-site, looser for venue traffic (20 logins/min), since it only exists to stop a scripted flood and a shift change is not an attack. Account lockout, which follows the account regardless of address, remains the real control (D-11).
 - **Never a blanket venue block.** `venueIpRanges` addresses never produce an `IP_ADDRESS` budget row. The only thing that can be blocked is one device at one table, or one table session.
 - **Off-set unchanged.** Non-venue traffic keeps strict per-IP limits and the D-24 strike/block rules; nothing was loosened for the internet.
 - **Visibility.** Seating requests from off-site addresses are flagged **"off-site"** in the waiter console and ranked **below** on-site requests (on-site first, oldest first within each group). They are not hidden — guests on mobile data are legitimate, they just deserve a second look.
-- **Why a device id and not a cookie session:** seating requests happen *before* a session exists, so there is nothing else stable to key on. The id is explicitly not an authenticator, is never used for authorization, and rotating it only resets that device's own budget — an acceptable trade for keeping the venue's other tables working.
+- **Why a device id and not a cookie session:** seating requests happen _before_ a session exists, so there is nothing else stable to key on. The id is explicitly not an authenticator, is never used for authorization, and rotating it only resets that device's own budget — an acceptable trade for keeping the venue's other tables working.
 
 **Where:** `RestaurantSettings.venueIpRanges`, `TrafficSource`, `SeatingBudgetKey`, `SeatingRequestBudget`, `SeatingRequest.source/budgetKeyHash`, `ActivationAttempt.source/budgetKeyHash`, `x-rate-limit.venue` on the affected operations (including the auth endpoints), `GET /staff/seating-requests` ordering, D-11 (revised), D-24 (revised), security.md §4.5 (D10) and §14 (venue-traffic test).
 
@@ -301,9 +314,48 @@ Also **generic** `INVALID_CREDENTIALS` for both wrong password and unknown email
 **Concern:** with venue classification in play, a spoofed address is no longer only a rate-limit nuisance — it decides which keying rules apply. Anything that trusts `X-Forwarded-For` unconditionally lets a client claim any address it likes, including a venue one.
 
 **Decision:**
+
 - The client address is the TCP peer by default. `X-Forwarded-For` is read **only** when the peer is inside a trusted proxy range, configured by `TRUSTED_PROXY_CIDRS` (env, per environment) — deliberately **not** an admin-editable setting, so a compromised admin account cannot widen the trust boundary.
 - Parsing walks **from the right** past `trustedProxyHops` entries, using the first untrusted hop; client-supplied left-hand entries are ignored. Malformed values, more than 10 hops, or entries that fail to parse cause the peer address to be used.
-- Because spoofing only ever downgrades a request to *off-site* (the stricter branch), a forged header cannot buy relaxed limits, and the failed match is logged as `traffic.classification_mismatch` for alerting.
+- Because spoofing only ever downgrades a request to _off-site_ (the stricter branch), a forged header cannot buy relaxed limits, and the failed match is logged as `traffic.classification_mismatch` for alerting.
 - The WAF/CDN must overwrite (not append to) `X-Forwarded-For` at the edge, and the origin security group accepts traffic only from it; these are deployment requirements, tracked in `deployment.md` §8 and the checklist.
 
 **Where:** `RestaurantSettings.trustedProxyHops`, `TRUSTED_PROXY_CIDRS` env, `common/request-context.ts` (Step 3), security.md §4.1 (S9) and §9, deployment.md §8.
+
+## D-27 — Step-up re-authentication does not burn the TOTP window
+
+**Concern:** a TOTP code is valid for 30 seconds and `User.mfaLastUsedStep` records the highest accepted step so a code
+cannot be replayed. Step-up (`POST /auth/step-up`, required for price/refund/user/PIN changes) asks for a code again. If
+step-up consumed the step, an administrator could not approve two sensitive actions in the same half-minute — the second
+attempt would be refused with 401 for a code the server had itself just accepted, and the only workaround would be
+"wait 30 seconds", which teaches staff to disable MFA rather than use it.
+
+**Decision:** login consumes the step (`verifyLoginCode` writes `mfaLastUsedStep`); step-up verifies the code against the
+current window **without** consuming it (`verifyStepUpCode`). The replay risk this leaves is negligible: step-up already
+requires the password _and_ a purpose-bound intent, so a code captured in transit is useless without both. Login replay
+protection — the case where an observed code alone would be enough — is unchanged.
+
+**Where:** `auth/mfa.service.ts` (`verifyLoginCode` vs `verifyStepUpCode`), `auth/auth.service.ts → stepUp`,
+`test/auth-session.e2e-spec.ts` SESSION-08/09 (two step-ups in the same window), D-09.
+
+## D-28 — The initial migration is written by hand and verified in CI
+
+**Concern:** `prisma generate`/`migrate` need the Prisma engine binaries, which cannot be downloaded in the build
+sandbox used for this step. Shipping a schema with no migration means every environment creates its tables ad hoc;
+shipping a migration nobody executed means the first `migrate deploy` on a real database is the first test.
+
+**Decision:**
+
+- `apps/api/prisma/migrations/0001_init/migration.sql` is generated from `schema.prisma` by a deterministic script and
+  committed. It is normal, reviewable SQL: 28 enum types, 36 tables, 63 foreign keys, indexes — snake_case columns
+  matching every `@map`, `CamelCase`-quoted enum types, `ON DELETE` actions as declared in the schema.
+- **CI executes it against PostgreSQL 16** (`ci.yml` → `database` job): `migrate deploy`, then `db:seed`, then boots the
+  API and requires `/health/ready` to report `driver: prisma`. A migration that does not run cannot merge.
+- The same job runs `prisma migrate diff --from-migrations --to-schema-datamodel` and reports drift. It is advisory for
+  now because the engine's own diff output includes index decisions we model explicitly; it becomes blocking once the
+  first `migrate dev` regeneration has happened against a real database.
+- The runtime never runs migrations: `migrate deploy` is a release step (compose `migrate` service, Render pre-deploy
+  command, Railway release phase). A read-only container filesystem cannot write a migration journal anyway.
+
+**Where:** `apps/api/prisma/migrations/0001_init/migration.sql`, `.github/workflows/ci.yml` (`database` job),
+`docker-compose.yml` (`migrate` service), `docs/deployment.md` §9.

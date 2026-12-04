@@ -891,12 +891,17 @@ components:
     StaffUserCreate:
       type: object
       additionalProperties: false
-      required: [email, name, role]
+      required: [email, name, role, password]
       properties:
-        email: { type: string, format: email }
-        name: { type: string, minLength: 1, maxLength: 120 }
-        phone: { type: [string, "null"], pattern: '^\+?[0-9]{8,15}$' }
+        email: { type: string, format: email, maxLength: 254 }
+        name: { type: string, minLength: 2, maxLength: 120 }
+        phone: { type: [string, "null"], maxLength: 32 }
         role: { type: string, enum: [ADMIN, CASHIER, WAITER, KITCHEN] }
+        password:
+          type: string
+          minLength: 12
+          maxLength: 128
+          description: Initial password, set by the administrator. Policy- and breach-checked; never emailed.
 
     StaffUserPatch:
       type: object
@@ -909,15 +914,29 @@ components:
 
     Settings:
       type: object
+      required: [name, address, currency, vatPercent, serviceChargePercent, venueIpRanges, mfaEnrolmentGraceHours, updatedAt]
       properties:
         name: { $ref: '#/components/schemas/Localized' }
-        currency: { type: string }
+        address:
+          type: object
+          properties:
+            en: { type: [string, "null"], maxLength: 300 }
+            bn: { type: [string, "null"], maxLength: 300 }
+        phone: { type: [string, "null"], maxLength: 32 }
+        email: { type: [string, "null"], format: email }
+        logoUrl: { type: [string, "null"], format: uri }
+        currency: { type: string, enum: [BDT] }
         vatPercent: { type: number, minimum: 0, maximum: 30 }
         serviceChargePercent: { type: number, minimum: 0, maximum: 30 }
         wifiSsid: { type: [string, "null"] }
         wifiPassword: { type: [string, "null"] }
         wifiSecurity: { type: string, enum: [WPA, WPA2, WPA3, OPEN] }
+        wifiHidden: { type: boolean }
         gamesEnabled: { type: boolean }
+        reviewsAutoPublish: { type: boolean, description: 'false means every review waits for moderation' }
+        sessionTtlMinutes: { type: integer, minimum: 30, maximum: 1440 }
+        bookingAutoReleaseMinutes: { type: integer, minimum: 1, maximum: 180 }
+        kitchenParallelSlots: { type: integer, minimum: 1, maximum: 20 }
         allowStaffOpenTable: { type: boolean }
         allowGuestPinActivation: { type: boolean }
         pinTtlMinutes: { type: integer, minimum: 5, maximum: 60 }
@@ -929,23 +948,29 @@ components:
           type: array
           maxItems: 50
           items: { type: string, pattern: '^\d{1,3}(\.\d{1,3}){3}/\d{1,2}$' }
-          description: CIDRs treated as venue traffic (never IP-blocked). Audited on change.
+          description: CIDRs treated as venue traffic (never IP-blocked). Audited on change; `0.0.0.0/0` is refused.
         trustedProxyHops: { type: integer, minimum: 0, maximum: 5 }
+        activationMaxAttemptsPerIp: { type: integer, minimum: 1, maximum: 50 }
+        activationTableLockMinutes: { type: integer, minimum: 1, maximum: 60 }
+        activationBackoffBaseSeconds: { type: integer, minimum: 1, maximum: 60 }
         mfaEnrolmentGraceHours:
           type: integer
           minimum: 0
           maximum: 168
           description: |
-            How long a newly created (or MFA-reset) staff account may sign in with a password alone while it enrols TOTP. 0 means enrolment must be completed before the first session. Every staff role is subject to it (ADR D-09).
+            How long a newly created (or MFA-reset) staff account may sign in with a password alone while it enrols TOTP.
+            0 means enrolment must be completed before the first session. Every staff role is subject to it (ADR D-09).
         cashTimeoutMinutes: { type: integer, minimum: 2, maximum: 60 }
         largeCashMfaThreshold: { $ref: '#/components/schemas/Money' }
         dualControlRefundThreshold: { $ref: '#/components/schemas/Money' }
         maxPaymentAttemptsPerSession: { type: integer, minimum: 1, maximum: 20 }
-        verifiedDomain: { type: string }
+        verifiedDomain: { type: [string, "null"] }
         allowedPaymentHosts: { type: array, items: { type: string } }
         adminIpAllowlist: { type: array, items: { type: string } }
         sessionRetentionDays: { type: integer, minimum: 7, maximum: 3650 }
         billEmailRetentionDays: { type: integer, minimum: 30, maximum: 3650 }
+        prepWindowDays: { type: integer, minimum: 1, maximum: 90 }
+        updatedAt: { type: string, format: date-time }
 
     AnalyticsSummary:
       type: object
@@ -1073,23 +1098,52 @@ components:
 
 paths:
   # ───────────────────────────── Public ─────────────────────────────
-  /healthz:
+  /health/live:
     get:
-      operationId: health
+      operationId: healthLive
       tags: [Health]
-      summary: Liveness/readiness probe
+      summary: Liveness probe — process is up
+      description: No dependencies are touched, so a database outage never restarts a healthy process.
       security: []
       responses:
         '200':
-          description: Service healthy
+          description: Alive
           content:
             application/json:
               schema:
                 type: object
+                required: [status, uptimeSeconds]
                 properties:
                   status: { const: ok }
-                  db: { type: string, enum: [up, down] }
-                  version: { type: string }
+                  uptimeSeconds: { type: number }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [public]
+      x-rate-limit: { burst: 120, window: 1m, scope: ip }
+
+  /health/ready:
+    get:
+      operationId: healthReady
+      tags: [Health]
+      summary: Readiness probe — dependencies reachable
+      description: |
+        Checks the datastore and reports which driver answered. Answers 503 `NOT_READY` when the database is unreachable,
+        which is what the container healthcheck and the load balancer watch.
+      security: []
+      responses:
+        '200':
+          description: Ready
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, checks, driver]
+                properties:
+                  status: { const: ok }
+                  driver: { type: string, enum: [prisma, memory] }
+                  checks:
+                    type: object
+                    properties:
+                      database: { type: boolean }
         '503': { $ref: '#/components/responses/Problem' }
         '4XX': { $ref: '#/components/responses/Problem' }
       x-roles: [public]
@@ -2701,24 +2755,16 @@ paths:
         **Throttling is keyed by account + IP pair first** (`scope: account_ip`, 5 / 5 min), so repeated failures against one account never slow a colleague signing in from the same address — which matters because the whole staff works from the venue's network. On top of that: a strict per-IP ceiling off-site (10 / 5 min) and a looser one for venue traffic (20 / min) that only stops a scripted flood from a single address while leaving room for a shift change. **The real defence is the per-account lockout with exponential backoff** (`failed_login_count` / `locked_until`, `ACCOUNT_LOCKED`), which follows the account regardless of address — an attacker rotating IPs just hits the account lock.
         **TOTP is mandatory for every staff role** (`ADMIN`, `CASHIER`, `WAITER`, `KITCHEN`): a successful password check always returns **202** with a short-lived `challengeId`, never tokens. The single exception is a brand-new account still inside its enrolment grace window (`RestaurantSettings.mfaEnrolmentGraceHours`, default 72 h, per-account `User.mfaGraceEndsAt`): it may sign in *with* `mfaEnrolmentRequired: true` so it can reach `POST /auth/mfa/enroll`, and nothing else. Once the window closes, login fails closed with **403 `MFA_ENROLMENT_REQUIRED`** until enrolment is confirmed.
       security: []
-      parameters:
-        - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/LoginRequest' }
       responses:
-        '200':
-          description: Tokens issued (no MFA on account)
-          headers:
-            Set-Cookie:
-              schema: { type: string }
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/TokenPair' }
         '202':
-          description: MFA challenge required
+          description: |
+            Password accepted — an MFA challenge is always required. Never tokens: TOTP is mandatory for every
+            staff role, so the only difference a grace-window account sees is `mfaEnrolmentRequired: true`.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/MfaChallenge' }
@@ -2885,15 +2931,10 @@ paths:
       summary: Current staff identity and permissions
       responses:
         '200':
-          description: Identity
+          description: Identity — the staff account, never a secret
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  user: { $ref: '#/components/schemas/StaffUser' }
-                  permissions: { type: array, items: { type: string } }
-                  mfaEnrolled: { type: boolean }
+              schema: { $ref: '#/components/schemas/StaffUser' }
         '401': { $ref: '#/components/responses/Unauthorized' }
       x-roles: [ADMIN, CASHIER, WAITER, KITCHEN]
       x-rate-limit: { burst: 60, window: 1m, scope: account }
@@ -2902,7 +2943,13 @@ paths:
     get:
       operationId: listStaffSessions
       tags: [Staff auth]
-      summary: Active devices/sessions for this account
+      summary: Active sessions (devices) for this account
+      description: |
+        Server-scoped by the authenticated account — there is no client-supplied filter, so one staff member can never
+        enumerate another's devices. `current` marks the session that owns the presented refresh cookie. Token values are
+        never returned, only ids and metadata.
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
       responses:
         '200':
           description: Sessions
@@ -2910,17 +2957,21 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [data]
                 properties:
                   data:
                     type: array
                     items:
                       type: object
+                      required: [id, createdAt, expiresAt, current]
                       properties:
                         id: { type: string, format: uuid }
                         deviceLabel: { type: [string, "null"] }
                         ip: { type: [string, "null"] }
                         userAgent: { type: [string, "null"] }
+                        createdAt: { type: string, format: date-time }
                         lastUsedAt: { type: [string, "null"], format: date-time }
+                        expiresAt: { type: string, format: date-time }
                         current: { type: boolean }
         '4XX': { $ref: '#/components/responses/Problem' }
       x-roles: [ADMIN, CASHIER, WAITER, KITCHEN]
@@ -3074,7 +3125,11 @@ paths:
       tags: [Admin — users]
       summary: Create a staff account
       description: |
-        Issues a one-time invite token (never a password in the email). Every staff account — including `WAITER` and `KITCHEN` — must enrol TOTP at first login; the new account starts a grace window of `RestaurantSettings.mfaEnrolmentGraceHours` (default 72 h) after which a password-only login is refused with 403 `MFA_ENROLMENT_REQUIRED` until enrolment completes. Step-up MFA required; audited (`user.created`).
+        The administrator sets an initial password (policy-checked, breach-checked, never emailed) and hands it over
+        in person; every staff account — including `WAITER` and `KITCHEN` — must enrol TOTP at first login. The new
+        account starts a grace window of `RestaurantSettings.mfaEnrolmentGraceHours` (default 72 h) after which a
+        password-only login is refused with 403 `MFA_ENROLMENT_REQUIRED` until enrolment completes.
+        Step-up MFA required; audited (`user.created`).
       parameters:
         - $ref: '#/components/parameters/StepUpToken'
         - $ref: '#/components/parameters/CsrfToken'
@@ -3085,22 +3140,25 @@ paths:
             schema: { $ref: '#/components/schemas/StaffUserCreate' }
       responses:
         '201':
-          description: Created
+          description: Created — the response never contains the password or the TOTP seed
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  user: { $ref: '#/components/schemas/StaffUser' }
-                  inviteExpiresAt: { type: string, format: date-time }
+              schema: { $ref: '#/components/schemas/StaffUser' }
         '409':
           description: Email already exists
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+              example: {type: https://errors.bhojondine.com/conflict, title: Conflict, status: 409, code: EMAIL_ALREADY_EXISTS, detail: An account with this email already exists, requestId: 6f1b0f7e-2f1a-4c1e-9d1f-2a5e9f0b7c11}
+        '422':
+          description: Password policy violation
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+              example: {type: https://errors.bhojondine.com/unprocessable, title: Unprocessable Content, status: 422, code: PASSWORD_POLICY_VIOLATION, detail: Password is too common, requestId: 6f1b0f7e-2f1a-4c1e-9d1f-2a5e9f0b7c11}
       x-roles: [ADMIN]
       x-rate-limit: { burst: 10, window: 10m, scope: account }
-      x-mfa: step-up
+      x-mfa: step-up:USER_MANAGEMENT
       x-audit: user.created
 
   /admin/users/{id}:
@@ -3136,23 +3194,112 @@ paths:
       x-mfa: step-up
       x-audit: user.updated
 
-  /admin/users/{id}/reset-password:
+  /admin/users/{id}/password-reset:
     post:
       operationId: adminResetPassword
       tags: [Admin — users]
-      summary: Trigger a password reset for a staff member
-      description: Issues a single-use, 30-minute reset token delivered to the account owner. There is no self-service "forgot password" by design — it would add a phishing surface. Revokes the user's sessions on completion.
+      summary: Set a new password for a staff member
+      description: |
+        The administrator sets the new password directly (no emailed reset link — that would add a phishing surface), the
+        target's sessions are revoked and `passwordChangedAt` moves, which invalidates every access token already issued.
+        An administrator cannot do this to their own account (`SELF_ACTION_FORBIDDEN`); use `POST /auth/password`.
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/StepUpToken'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [newPassword]
+              properties:
+                newPassword: { type: string, minLength: 12, maxLength: 128 }
+      responses:
+        '204': { description: Password set; the target's sessions are revoked }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422':
+          description: Password policy violation
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 10, window: 10m, scope: account }
+      x-mfa: step-up:USER_MANAGEMENT
+      x-audit: user.password_reset
+
+  /admin/users/{id}/mfa/reset:
+    post:
+      operationId: adminResetMfa
+      tags: [Admin — users]
+      summary: Reset a staff member's TOTP enrolment
+      description: |
+        Clears the TOTP seed and recovery codes and opens a fresh grace window (`mfaGraceEndsAt`) so the person can enrol
+        a new device at their next sign-in. Sessions are revoked. This is the lost-phone path; it is audited, requires
+        step-up, and cannot target the caller's own account.
       parameters:
         - $ref: '#/components/parameters/UuidPath'
         - $ref: '#/components/parameters/StepUpToken'
         - $ref: '#/components/parameters/CsrfToken'
       responses:
-        '202': { description: Reset token issued }
+        '200':
+          description: Enrolment cleared, grace window reopened
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StaffUser' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
       x-roles: [ADMIN]
       x-rate-limit: { burst: 10, window: 10m, scope: account }
-      x-mfa: step-up
-      x-audit: user.password_reset_issued
+      x-mfa: step-up:USER_MANAGEMENT
+      x-audit: user.mfa_reset
+
+  /admin/users/{id}/unlock:
+    post:
+      operationId: adminUnlockUser
+      tags: [Admin — users]
+      summary: Clear a lockout immediately
+      description: |
+        One tap at the counter when a colleague mistypes their password through the backoff ceiling: clears
+        `failedLoginCount` and `lockedUntil` and writes `user.unlocked` to the audit chain with the acting administrator.
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/StepUpToken'
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200':
+          description: Unlocked
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StaffUser' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 20, window: 5m, scope: account }
+      x-mfa: step-up:USER_MANAGEMENT
+      x-audit: user.unlocked
+
+  /admin/users/{id}/sessions:
+    get:
+      operationId: adminListUserSessions
+      tags: [Admin — users]
+      summary: Sessions of one staff account
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+      responses:
+        '200':
+          description: Sessions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { type: object } }
+        '404': { $ref: '#/components/responses/NotFound' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
 
   # ───────────────────────────── Admin — menu writes ─────────────────────────────
   /admin/menu/items:

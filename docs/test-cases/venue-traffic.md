@@ -10,16 +10,16 @@
 
 ## 1. Fixtures
 
-| Fixture | Value |
-|---|---|
-| `venueIpRanges` | `["10.20.0.0/16"]` — the guest WiFi |
-| Trusted proxy peer | `10.0.0.5` (test `TRUSTED_PROXY_CIDRS=10.0.0.0/24`), so `X-Forwarded-For` is honoured |
-| Untrusted peer | `203.0.113.9` (direct internet client) |
-| Tables | 50 rows, tokens seeded, all `FREE`, none activated |
-| Device ids | `dev-table-A`, `dev-table-B`, … one per table; plus `dev-spammer` |
-| `seatingRequestCooldownSeconds` | `0` for the burst test (cooldown itself is asserted separately) |
-| `seatingRequestIpStrikeLimit` | `3` |
-| `seatingRequestIpBlockMinutes` | `60` |
+| Fixture                         | Value                                                                                 |
+| ------------------------------- | ------------------------------------------------------------------------------------- |
+| `venueIpRanges`                 | `["10.20.0.0/16"]` — the guest WiFi                                                   |
+| Trusted proxy peer              | `10.0.0.5` (test `TRUSTED_PROXY_CIDRS=10.0.0.0/24`), so `X-Forwarded-For` is honoured |
+| Untrusted peer                  | `203.0.113.9` (direct internet client)                                                |
+| Tables                          | 50 rows, tokens seeded, all `FREE`, none activated                                    |
+| Device ids                      | `dev-table-A`, `dev-table-B`, … one per table; plus `dev-spammer`                     |
+| `seatingRequestCooldownSeconds` | `0` for the burst test (cooldown itself is asserted separately)                       |
+| `seatingRequestIpStrikeLimit`   | `3`                                                                                   |
+| `seatingRequestIpBlockMinutes`  | `60`                                                                                  |
 
 ## 2. Cases
 
@@ -78,13 +78,13 @@ Seed: one off-site request created first, then one venue request.
 
 ### V5 — `X-Forwarded-For` spoofing cannot buy venue treatment (D-26)
 
-| Peer | Header | Expected |
-|---|---|---|
-| Untrusted `203.0.113.9` | `X-Forwarded-For: 10.20.0.1` | Classified **OFF_SITE** (header ignored; peer used) |
-| Trusted `10.0.0.5` | `X-Forwarded-For: 198.51.100.7, 10.0.0.5` | **OFF_SITE** (rightmost untrusted hop = `198.51.100.7`) |
-| Trusted `10.0.0.5` | `X-Forwarded-For: 10.20.4.4` | **VENUE** |
-| Trusted `10.0.0.5` | `X-Forwarded-For: <garbage>` | **OFF_SITE**, peer address used, no 500 |
-| Trusted `10.0.0.5` | absent header | Peer address used; classified by peer |
+| Peer                    | Header                                    | Expected                                                |
+| ----------------------- | ----------------------------------------- | ------------------------------------------------------- |
+| Untrusted `203.0.113.9` | `X-Forwarded-For: 10.20.0.1`              | Classified **OFF_SITE** (header ignored; peer used)     |
+| Trusted `10.0.0.5`      | `X-Forwarded-For: 198.51.100.7, 10.0.0.5` | **OFF_SITE** (rightmost untrusted hop = `198.51.100.7`) |
+| Trusted `10.0.0.5`      | `X-Forwarded-For: 10.20.4.4`              | **VENUE**                                               |
+| Trusted `10.0.0.5`      | `X-Forwarded-For: <garbage>`              | **OFF_SITE**, peer address used, no 500                 |
+| Trusted `10.0.0.5`      | absent header                             | Peer address used; classified by peer                   |
 
 Assertions: a spoofed venue claim from an untrusted peer never yields `DEVICE_TABLE` keying, never relaxes a limit, and logs `traffic.classification_mismatch` for alerting.
 
@@ -111,12 +111,12 @@ for user in [admin, cashier1, cashier2, waiter1..3, kitchen1, kitchen2]:
 Assertions:
 
 - **8 × 202** — every login returns an MFA challenge (TOTP is mandatory for all four roles, D-09), and the eighth is not throttled by the previous seven. A shift change must never lock the team out.
-- The per-IP ceiling that *would* trip (**20/min** venue) is untouched at 8 requests; the 21st login from the venue address within the same minute returns **429** with `Retry-After` — the ceiling still exists, it just isn't reached by normal use. The same ceiling applies to `/auth/mfa/verify`, which is the second half of every one of those logins.
+- The per-IP ceiling that _would_ trip (**20/min** venue) is untouched at 8 requests; the 21st login from the venue address within the same minute returns **429** with `Retry-After` — the ceiling still exists, it just isn't reached by normal use. The same ceiling applies to `/auth/mfa/verify`, which is the second half of every one of those logins.
 - **6 wrong passwords against one account** (`cashier1@`) from the same address:
   - the first 5 return **401 `INVALID_CREDENTIALS`** (generic, no enumeration),
   - the account is then locked → **423 `ACCOUNT_LOCKED`** with `Retry-After`, driven by `users.failed_login_count` / `locked_until`,
   - **the other seven accounts still log in successfully** from that same address during the lock — neither the address nor the colleagues are punished,
-  - the same account is still locked when attempted from a *different* IP (`203.0.113.9`), proving the lock follows the account and rotating IPs does not reset it,
+  - the same account is still locked when attempted from a _different_ IP (`203.0.113.9`), proving the lock follows the account and rotating IPs does not reset it,
   - no `IP_ADDRESS` budget or block was created for `10.20.7.42`.
 - **Off-site counterpart:** 6 wrong passwords against `waiter1@` from `203.0.113.9` lock only that account; the 11th login attempt overall from that address hits the strict off-site ceiling (**429**), while the venue address is unaffected.
 - `/auth/mfa/verify` and `/auth/refresh` follow the same keying: one account's expired-code fumbling does not slow another account's refresh.
@@ -126,7 +126,7 @@ Assertions:
 - `POST /admin/users` creates `waiter4@` → `mfaRequired: true`, `mfaEnabled: false`, `mfaGraceEndsAt = now + 72 h`.
 - Password-only login **inside** the window → **202** `{ mfaRequired: true, mfaEnrolmentRequired: true, mfaGraceEndsAt }` and **no access token, no refresh cookie**. With that challenge, `GET /admin/users` → 401: the grace state can reach `/auth/mfa/enroll` and `/auth/mfa/confirm` and nothing else.
 - Fixture moves `mfaGraceEndsAt` into the past → the same password returns **403 `MFA_ENROLMENT_REQUIRED`** with no challenge. Repeat for a `KITCHEN` account: no role is exempt.
-- `POST /auth/mfa/enroll` → otpauth URI (`Cache-Control: no-store`); `POST /auth/mfa/confirm` with a wrong code → **401** and the secret is *not* activated; with the correct code → **200**, ten recovery codes returned once, `mfaEnabled: true`, `mfaGraceEndsAt: null`, `auth.mfa_enrolled` audited.
+- `POST /auth/mfa/enroll` → otpauth URI (`Cache-Control: no-store`); `POST /auth/mfa/confirm` with a wrong code → **401** and the secret is _not_ activated; with the correct code → **200**, ten recovery codes returned once, `mfaEnabled: true`, `mfaGraceEndsAt: null`, `auth.mfa_enrolled` audited.
 - Next login: password → **202 challenge**; `POST /auth/mfa/verify` with the current TOTP → **200** tokens. Replaying the **same time-step** → **401** (`mfaLastUsedStep`); the next step works.
 - Recovery code authenticates **once**; a second use → 401, and when the last code is consumed every remaining code is invalidated.
 - `POST /admin/users/{id}/mfa/reset` (step-up) → `mfaEnabled: false` plus a fresh grace window, audited `user.mfa_reset`; an admin cannot reset their own MFA (dual control).
@@ -171,9 +171,15 @@ describe('venue traffic keying (D-25/D-26)', () => {
     }
     expect((await asVenue(7, 'dev-spammer')).status).toBe(429);
 
-    const blocked = await db.seatingRequestBudget.findMany({ where: { blockedUntil: { not: null } } });
+    const blocked = await db.seatingRequestBudget.findMany({
+      where: { blockedUntil: { not: null } },
+    });
     expect(blocked).toHaveLength(1);
-    expect(blocked[0]).toMatchObject({ keyType: 'DEVICE_TABLE', tableId: tableIds[7], declinedCount: 3 });
+    expect(blocked[0]).toMatchObject({
+      keyType: 'DEVICE_TABLE',
+      tableId: tableIds[7],
+      declinedCount: 3,
+    });
 
     // same venue IP, different table → still fine
     expect((await asVenue(8, 'dev-table-8')).status).toBe(201);
@@ -181,8 +187,7 @@ describe('venue traffic keying (D-25/D-26)', () => {
   });
 
   it('V8: eight staff sign in from one venue address; one account locks alone', async () => {
-    const logins = await Promise.all(staff.map((u) =>
-      venueLogin(u.email, u.password)));           // X-Forwarded-For: VENUE_IP
+    const logins = await Promise.all(staff.map((u) => venueLogin(u.email, u.password))); // X-Forwarded-For: VENUE_IP
     expect(logins.map((r) => r.status)).toEqual([200, 200, 200, 202, 200, 200, 202, 200]);
 
     for (let i = 0; i < 6; i++) await venueLogin('cashier1@venue.test', 'wrong-password-123');
@@ -194,9 +199,15 @@ describe('venue traffic keying (D-25/D-26)', () => {
     expect((await offSiteLogin('cashier1@venue.test', 'wrong-password-123')).status).toBe(423);
   });
 
-  it('V3: off-site stays per-IP and cannot dodge by changing device id', async () => { /* … */ });
-  it('V4: venue requests rank above older off-site ones', async () => { /* … */ });
-  it('V5: a forged X-Forwarded-For from an untrusted peer is ignored', async () => { /* … */ });
+  it('V3: off-site stays per-IP and cannot dodge by changing device id', async () => {
+    /* … */
+  });
+  it('V4: venue requests rank above older off-site ones', async () => {
+    /* … */
+  });
+  it('V5: a forged X-Forwarded-For from an untrusted peer is ignored', async () => {
+    /* … */
+  });
 });
 ```
 
