@@ -19,6 +19,7 @@ import { StepUpGuard } from './security/step-up.guard';
 import { SettingsModule } from './settings/settings.module';
 import { TrafficModule } from './traffic/traffic.module';
 import { FloorModule } from './floor/floor.module';
+import { MenuModule } from './menu/menu.module';
 import { UsersModule } from './users/users.module';
 
 /**
@@ -48,6 +49,7 @@ const globalGuards: Provider[] = [
     HealthModule,
     AuthModule,
     FloorModule,
+    MenuModule,
     UsersModule,
     SettingsModule,
   ],
