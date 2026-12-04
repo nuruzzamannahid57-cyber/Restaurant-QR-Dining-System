@@ -130,6 +130,20 @@ Maintenance:
 - A workflow that uses an unpinned action fails review — the same rule as an unpinned
   dependency in `package.json`.
 
+## Step 4 additions
+
+| Package                                             | Version | Why it is pinned here                                             |
+| --------------------------------------------------- | ------- | ----------------------------------------------------------------- |
+| `socket.io`                                         | 4.8.4   | Realtime transport; 4.8.4 pulls `ws` 8.23.1                       |
+| `@nestjs/websockets` / `@nestjs/platform-socket.io` | 11.1.14 | Match the Nest 11.2 line already in use                           |
+| `socket.io-client` (dev)                            | 4.8.4   | The realtime suite drives a real socket                           |
+| `sharp`                                             | 0.35.6  | Re-encoding images; earlier releases carried libvips/libheif CVEs |
+| `@types/multer` (dev)                               | 2.0.0   | Typing for the upload interceptor                                 |
+
+`ws` is overridden to **8.23.1** repo-wide: 8.21.x has an unbounded-pong memory
+exhaustion advisory (GHSA-37g9-w4hg-h9qr). Drop the override once `engine.io-client`
+declares a fixed range.
+
 ## Supply chain
 
 | Control                                                            | Where                                                |

@@ -331,6 +331,18 @@ export const AUTHORIZATION_MATRIX: readonly RouteRule[] = [
     rateLimit: 'staff.waiter_call_done',
   },
 
+
+  // ── media and uploads (step 4) ─────────────────────────────────────────
+  {
+    method: 'POST',
+    path: '/admin/uploads',
+    access: 'staff',
+    roles: ['ADMIN'],
+    stepUp: 'MENU_WRITE',
+    rateLimit: 'admin.upload',
+  },
+  { method: 'GET', path: '/media/:id', access: 'public', roles: [], rateLimit: 'media.get' },
+
   // ── health ─────────────────────────────────────────────────────────────
   { method: 'GET', path: '/health/live', access: 'public', roles: [], rateLimit: 'none' },
   { method: 'GET', path: '/health/ready', access: 'public', roles: [], rateLimit: 'none' },
