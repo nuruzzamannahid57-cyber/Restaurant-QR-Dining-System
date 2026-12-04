@@ -45,7 +45,13 @@ export interface AuditListQuery {
  * code, and the SQL surface stays deliberately small — there is nowhere to slip
  * a raw query into (ADR D-18).
  */
-import type { OrderStatus } from '@qrdining/shared';
+import type {
+  BillStatus,
+  OrderStatus,
+  PaymentMethod,
+  PaymentStatus,
+  SplitType,
+} from '@qrdining/shared';
 import {
   AddOnRow,
   CategoryRow,
@@ -61,6 +67,62 @@ import {
   UploadRow,
   WaiterCallRow,
 } from './step4.types';
+import type { BillRow, PaymentRow, ProcessedWebhookRow } from './billing.types';
+
+export type BillCreateData = Omit<BillRow, 'id' | 'createdAt' | 'updatedAt'>;
+export type BillUpdateData = Partial<
+  Pick<
+    BillRow,
+    | 'status'
+    | 'subtotal'
+    | 'vatPercent'
+    | 'vatAmount'
+    | 'serviceChargePercent'
+    | 'serviceChargeAmount'
+    | 'discountAmount'
+    | 'discountNote'
+    | 'discountApprovedById'
+    | 'discountSecondApproverId'
+    | 'total'
+    | 'amountPaid'
+    | 'requestedAt'
+    | 'paidAt'
+    | 'closedAt'
+  >
+>;
+
+export interface PaymentCreateData {
+  billId: string;
+  sessionId: string;
+  method: PaymentMethod;
+  gateway: PaymentRow['gateway'];
+  status: PaymentStatus;
+  amount: string;
+  currency: string;
+  idempotencyKey: string;
+  gatewayTransactionId: string | null;
+  gatewayReference: string | null;
+  gatewayPayload: unknown;
+  failureReason: string | null;
+  splitType: SplitType;
+  splitShareIndex: number | null;
+  splitShareCount: number | null;
+  confirmedById: string | null;
+  confirmedAt: Date | null;
+  paidAt: Date | null;
+  expiresAt: Date | null;
+  cancelledAt: Date | null;
+  cancelReason: string | null;
+  stepUpVerified: boolean;
+  attemptNumber: number;
+  gatewayAmount: string | null;
+  gatewayCurrency: string | null;
+  amountMatches: boolean | null;
+}
+
+export type PaymentUpdateData = Partial<
+  Omit<PaymentCreateData, 'billId' | 'sessionId' | 'idempotencyKey'>
+>;
 
 export type TableCreateData = Omit<TableRow, 'id' | 'createdAt' | 'updatedAt' | 'tokenIssuedAt'> & {
   tokenIssuedAt?: Date;
@@ -205,6 +267,44 @@ export interface Db {
   settings: {
     get(): Promise<SettingsRow>;
     update(patch: Partial<Omit<SettingsRow, 'id' | 'updatedAt'>>): Promise<SettingsRow>;
+  };
+
+  // ── billing and payments (step 5) ───────────────────────────────────
+  bills: {
+    create(data: BillCreateData): Promise<BillRow>;
+    byId(id: string): Promise<BillRow | null>;
+    bySession(sessionId: string): Promise<BillRow | null>;
+    listByStatus(status: BillStatus, limit: number): Promise<BillRow[]>;
+    update(id: string, patch: BillUpdateData): Promise<BillRow>;
+  };
+
+  payments: {
+    create(data: PaymentCreateData): Promise<PaymentRow>;
+    byId(id: string): Promise<PaymentRow | null>;
+    byIdempotencyKey(key: string): Promise<PaymentRow | null>;
+    /** The gateway reference a payment was created with (webhook lookup). */
+    byGatewayReference(reference: string): Promise<PaymentRow | null>;
+    listByBill(billId: string): Promise<PaymentRow[]>;
+    listBySession(sessionId: string): Promise<PaymentRow[]>;
+    /** Pending payments whose window has closed, for the expiry sweeper. */
+    listExpired(now: Date, limit: number): Promise<PaymentRow[]>;
+    update(id: string, patch: PaymentUpdateData): Promise<PaymentRow>;
+  };
+
+  webhookEvents: {
+    /** False when this (provider, event id) pair was already recorded — a replay. */
+    record(data: {
+      provider: PaymentRow['gateway'];
+      externalEventId: string;
+      paymentId: string | null;
+      payloadHash: string;
+      receivedAt: Date;
+    }): Promise<boolean>;
+    byEvent(
+      provider: PaymentRow['gateway'],
+      externalEventId: string,
+    ): Promise<ProcessedWebhookRow | null>;
+    markProcessed(id: string, at: Date): Promise<void>;
   };
 
   // ── floor (step 4) ──────────────────────────────────────────────────

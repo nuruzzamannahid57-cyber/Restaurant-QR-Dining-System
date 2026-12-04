@@ -24,8 +24,26 @@ export function configureApp(app: NestExpressApplication, config: AppConfigServi
   app.use(corsMiddleware(settings.corsOrigins, settings.isProduction));
 
   const limit = settings.maxBodyBytes;
-  app.use(json({ limit }));
-  app.use(urlencoded({ extended: false, limit }));
+  // Payment webhooks are verified against the *exact* bytes the gateway signed, so
+  // the raw body is kept alongside the parsed one (B5). Re-serialising JSON would
+  // change key order and whitespace, and the signature would never match.
+  app.use(
+    json({
+      limit,
+      verify: (request, _response, buffer) => {
+        (request as { rawBody?: Buffer }).rawBody = Buffer.from(buffer);
+      },
+    }),
+  );
+  app.use(
+    urlencoded({
+      extended: false,
+      limit,
+      verify: (request, _response, buffer) => {
+        (request as { rawBody?: Buffer }).rawBody = Buffer.from(buffer);
+      },
+    }),
+  );
 
   // Body-parser rejects a payload before the Nest exception layer sees it, so
   // these two failures are answered here — in the same problem+json shape as

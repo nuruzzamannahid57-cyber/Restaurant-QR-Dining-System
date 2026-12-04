@@ -2,6 +2,10 @@ import { createRequire } from 'node:module';
 import { toMoneyString } from '@qrdining/shared';
 import { defaultSettings } from '../settings/defaults';
 import {
+  BillCreateData,
+  BillUpdateData,
+  PaymentCreateData,
+  PaymentUpdateData,
   Db,
   AuditListQuery,
   UserListQuery,
@@ -31,6 +35,7 @@ import {
   UserUpdateData,
 } from './db.types';
 import { DatabaseConflict, DatabaseNotFound, isUniqueViolation } from './errors';
+import type { BillRow, PaymentRow, ProcessedWebhookRow } from './billing.types';
 import {
   AddOnRow,
   CategoryRow,
@@ -76,6 +81,57 @@ function mapOrderItem(raw: unknown): OrderItemRow & { addOns: OrderItemAddOnRow[
     addOns: (row.addOns ?? []).map((addOn) => ({ ...addOn, unitPrice: money(addOn.unitPrice) })),
   };
 }
+type DecimalishBill = Omit<
+  BillRow,
+  | 'subtotal'
+  | 'vatPercent'
+  | 'vatAmount'
+  | 'serviceChargePercent'
+  | 'serviceChargeAmount'
+  | 'discountAmount'
+  | 'total'
+  | 'amountPaid'
+> & {
+  subtotal: Decimalish;
+  vatPercent: Decimalish;
+  vatAmount: Decimalish;
+  serviceChargePercent: Decimalish;
+  serviceChargeAmount: Decimalish;
+  discountAmount: Decimalish;
+  total: Decimalish;
+  amountPaid: Decimalish;
+};
+
+type RawBill = DecimalishBill;
+type RawPayment = Omit<PaymentRow, 'amount' | 'gatewayAmount'> & {
+  amount: Decimalish;
+  gatewayAmount: Decimalish | null;
+};
+
+function mapBill(raw: unknown): BillRow {
+  const row = raw as RawBill;
+  return {
+    ...row,
+    subtotal: money(row.subtotal),
+    vatPercent: money(row.vatPercent),
+    vatAmount: money(row.vatAmount),
+    serviceChargePercent: money(row.serviceChargePercent),
+    serviceChargeAmount: money(row.serviceChargeAmount),
+    discountAmount: money(row.discountAmount),
+    total: money(row.total),
+    amountPaid: money(row.amountPaid),
+  };
+}
+
+function mapPayment(raw: unknown): PaymentRow {
+  const row = raw as RawPayment;
+  return {
+    ...row,
+    amount: money(row.amount),
+    gatewayAmount: row.gatewayAmount === null ? null : money(row.gatewayAmount),
+  };
+}
+
 function mapOrder(raw: unknown): OrderWithItems {
   const row = raw as unknown as RawOrder;
   return { ...row, items: (row.items ?? []).map(mapOrderItem) };
@@ -118,6 +174,9 @@ interface PrismaClientLike {
   orderStatusEvent: Delegate<OrderStatusEventRow>;
   waiterCall: Delegate<WaiterCallRow>;
   upload: Delegate<UploadRow>;
+  bill: Delegate<RawBill>;
+  payment: Delegate<RawPayment>;
+  processedWebhookEvent: Delegate<ProcessedWebhookRow>;
   $connect(): Promise<void>;
   $disconnect(): Promise<void>;
 }
@@ -645,6 +704,96 @@ export class PrismaDb implements Db {
   readonly waiterCalls = this.waiterCallsApi;
   readonly uploads = this.uploadsApi;
 
+  // ── billing and payments ────────────────────────────────────────────
+
+  readonly billsApi = {
+    create: async (data: BillCreateData) =>
+      mapBill(await this.guard(() => this.client.bill.create({ data }))),
+    byId: async (id: string) => {
+      const row = await this.client.bill.findUnique({ where: { id } });
+      return row ? mapBill(row) : null;
+    },
+    bySession: async (sessionId: string) => {
+      const row = await this.client.bill.findUnique({ where: { sessionId } });
+      return row ? mapBill(row) : null;
+    },
+    listByStatus: async (status: BillRow['status'], limit: number) =>
+      (
+        await this.client.bill.findMany({
+          where: { status },
+          orderBy: { createdAt: 'asc' },
+          take: limit,
+        })
+      ).map(mapBill),
+    update: async (id: string, patch: BillUpdateData) =>
+      mapBill(await this.guard(() => this.client.bill.update({ where: { id }, data: patch }))),
+  };
+
+  readonly paymentsApi = {
+    create: async (data: PaymentCreateData) =>
+      mapPayment(await this.guard(() => this.client.payment.create({ data }))),
+    byId: async (id: string) => {
+      const row = await this.client.payment.findUnique({ where: { id } });
+      return row ? mapPayment(row) : null;
+    },
+    byIdempotencyKey: async (key: string) => {
+      const row = await this.client.payment.findUnique({ where: { idempotencyKey: key } });
+      return row ? mapPayment(row) : null;
+    },
+    byGatewayReference: async (reference: string) => {
+      const row = await this.client.payment.findFirst({ where: { gatewayReference: reference } });
+      return row ? mapPayment(row) : null;
+    },
+    listBySession: async (sessionId: string) =>
+      (
+        await this.client.payment.findMany({ where: { sessionId }, orderBy: { createdAt: 'asc' } })
+      ).map(mapPayment),
+    listByBill: async (billId: string) =>
+      (
+        await this.client.payment.findMany({ where: { billId }, orderBy: { createdAt: 'asc' } })
+      ).map(mapPayment),
+    listExpired: async (now: Date, limit: number) =>
+      (
+        await this.client.payment.findMany({
+          where: { status: { in: ['INITIATED', 'PENDING'] }, expiresAt: { lte: now } },
+          take: limit,
+        })
+      ).map(mapPayment),
+    update: async (id: string, patch: PaymentUpdateData) =>
+      mapPayment(
+        await this.guard(() => this.client.payment.update({ where: { id }, data: patch })),
+      ),
+  };
+
+  readonly webhookEventsApi = {
+    record: async (data: {
+      provider: PaymentRow['gateway'];
+      externalEventId: string;
+      paymentId: string | null;
+      payloadHash: string;
+      receivedAt: Date;
+    }): Promise<boolean> => {
+      try {
+        await this.client.processedWebhookEvent.create({ data });
+        return true;
+      } catch (error) {
+        // The unique (provider, external_event_id) index is the replay store: a
+        // second delivery of the same event loses the insert and is ignored.
+        if (isUniqueViolation(error)) return false;
+        throw error;
+      }
+    },
+    byEvent: (provider: PaymentRow['gateway'], externalEventId: string) =>
+      this.client.processedWebhookEvent.findUnique({
+        where: { provider_externalEventId: { provider, externalEventId } },
+      }),
+    markProcessed: async (id: string, at: Date) => {
+      await this.guard(() =>
+        this.client.processedWebhookEvent.update({ where: { id }, data: { processedAt: at } }),
+      );
+    },
+  };
+
   readonly lifecycle = {
     connect: async (): Promise<void> => {
       await this.client.$connect();
@@ -664,6 +813,10 @@ export class PrismaDb implements Db {
   invalidateSettingsCache(): void {
     this.settingsCache = null;
   }
+
+  readonly bills = this.billsApi;
+  readonly payments = this.paymentsApi;
+  readonly webhookEvents = this.webhookEventsApi;
 }
 
 /** Insert payload for the singleton row, derived from the shared defaults. */

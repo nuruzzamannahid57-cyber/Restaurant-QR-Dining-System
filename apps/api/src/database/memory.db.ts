@@ -3,6 +3,10 @@ import { StaffRole } from '@qrdining/shared';
 import { defaultSettings } from '../settings/defaults';
 import { DatabaseConflict, DatabaseNotFound } from './errors';
 import {
+  BillCreateData,
+  BillUpdateData,
+  PaymentCreateData,
+  PaymentUpdateData,
   AddOnCreateData,
   AddOnUpdateData,
   AuditListQuery,
@@ -22,6 +26,7 @@ import {
   UserListQuery,
   WaiterCallCreateData,
 } from './db.port';
+import type { BillRow, PaymentRow, ProcessedWebhookRow } from './billing.types';
 import {
   AddOnRow,
   CategoryRow,
@@ -87,6 +92,9 @@ export class MemoryDb implements Db {
   private readonly orderStatusEvents: OrderStatusEventRow[] = [];
   private readonly waiterCallRows = new Map<string, WaiterCallRow>();
   private readonly uploadRows = new Map<string, UploadRow>();
+  private readonly billRows = new Map<string, BillRow>();
+  private readonly paymentRows = new Map<string, PaymentRow>();
+  private readonly webhookRows: ProcessedWebhookRow[] = [];
   private settingsRow: SettingsRow;
   private auditSeq = 0n;
 
@@ -692,6 +700,123 @@ export class MemoryDb implements Db {
     },
   };
 
+  // ── billing and payments ────────────────────────────────────────────
+
+  readonly billsApi = {
+    create: async (data: BillCreateData): Promise<BillRow> => {
+      for (const row of this.billRows.values()) {
+        if (row.sessionId === data.sessionId) throw new DatabaseConflict('bills_session_id_key');
+      }
+      const now = new Date();
+      const row: BillRow = { ...data, id: randomUUID(), createdAt: now, updatedAt: now };
+      this.billRows.set(row.id, row);
+      return clone(row);
+    },
+    byId: async (id: string): Promise<BillRow | null> => clone(this.billRows.get(id)),
+    bySession: async (sessionId: string): Promise<BillRow | null> => {
+      for (const row of this.billRows.values()) if (row.sessionId === sessionId) return clone(row);
+      return null;
+    },
+    listByStatus: async (status: BillRow['status'], limit: number): Promise<BillRow[]> =>
+      [...this.billRows.values()]
+        .filter((row) => row.status === status)
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+        .slice(0, limit)
+        .map(clone),
+    update: async (id: string, patch: BillUpdateData): Promise<BillRow> => {
+      const row = this.billRows.get(id);
+      if (!row) throw new DatabaseNotFound('Bill');
+      Object.assign(row, patch, { updatedAt: new Date() });
+      return clone(row);
+    },
+  };
+
+  readonly paymentsApi = {
+    create: async (data: PaymentCreateData): Promise<PaymentRow> => {
+      for (const row of this.paymentRows.values()) {
+        if (row.idempotencyKey === data.idempotencyKey)
+          throw new DatabaseConflict('payments_idempotency_key_key');
+      }
+      const now = new Date();
+      const row: PaymentRow = { ...data, id: randomUUID(), createdAt: now, updatedAt: now };
+      this.paymentRows.set(row.id, row);
+      return clone(row);
+    },
+    byId: async (id: string): Promise<PaymentRow | null> => clone(this.paymentRows.get(id)),
+    byIdempotencyKey: async (key: string): Promise<PaymentRow | null> => {
+      for (const row of this.paymentRows.values())
+        if (row.idempotencyKey === key) return clone(row);
+      return null;
+    },
+    byGatewayReference: async (reference: string): Promise<PaymentRow | null> => {
+      for (const row of this.paymentRows.values()) {
+        if (row.gatewayReference === reference) return clone(row);
+      }
+      return null;
+    },
+    listBySession: async (sessionId: string): Promise<PaymentRow[]> =>
+      [...this.paymentRows.values()]
+        .filter((row) => row.sessionId === sessionId)
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+        .map(clone),
+    listByBill: async (billId: string): Promise<PaymentRow[]> =>
+      [...this.paymentRows.values()]
+        .filter((row) => row.billId === billId)
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+        .map(clone),
+    listExpired: async (now: Date, limit: number): Promise<PaymentRow[]> =>
+      [...this.paymentRows.values()]
+        .filter(
+          (row) =>
+            (row.status === 'INITIATED' || row.status === 'PENDING') &&
+            row.expiresAt !== null &&
+            row.expiresAt.getTime() <= now.getTime(),
+        )
+        .slice(0, limit)
+        .map(clone),
+    update: async (id: string, patch: PaymentUpdateData): Promise<PaymentRow> => {
+      const row = this.paymentRows.get(id);
+      if (!row) throw new DatabaseNotFound('Payment');
+      Object.assign(row, patch, { updatedAt: new Date() });
+      return clone(row);
+    },
+  };
+
+  readonly webhookEventsApi = {
+    record: async (data: {
+      provider: PaymentRow['gateway'];
+      externalEventId: string;
+      paymentId: string | null;
+      payloadHash: string;
+      receivedAt: Date;
+    }): Promise<boolean> => {
+      const exists = this.webhookRows.some(
+        (row) => row.provider === data.provider && row.externalEventId === data.externalEventId,
+      );
+      if (exists) return false;
+      const row: ProcessedWebhookRow = {
+        ...data,
+        id: randomUUID(),
+        processedAt: null,
+      };
+      this.webhookRows.push(row);
+      return true;
+    },
+    byEvent: async (
+      provider: PaymentRow['gateway'],
+      externalEventId: string,
+    ): Promise<ProcessedWebhookRow | null> =>
+      clone(
+        this.webhookRows.find(
+          (row) => row.provider === provider && row.externalEventId === externalEventId,
+        ),
+      ),
+    markProcessed: async (id: string, at: Date): Promise<void> => {
+      const row = this.webhookRows.find((candidate) => candidate.id === id);
+      if (row) row.processedAt = at;
+    },
+  };
+
   readonly lifecycleApi = {
     connect: async (): Promise<void> => undefined,
     disconnect: async (): Promise<void> => undefined,
@@ -713,6 +838,9 @@ export class MemoryDb implements Db {
   readonly orders = this.ordersApi;
   readonly waiterCalls = this.waiterCallsApi;
   readonly uploads = this.uploadsApi;
+  readonly bills = this.billsApi;
+  readonly payments = this.paymentsApi;
+  readonly webhookEvents = this.webhookEventsApi;
   readonly lifecycle = this.lifecycleApi;
 }
 

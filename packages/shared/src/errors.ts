@@ -76,6 +76,30 @@ export const ERROR_CODES = {
   UPLOAD_INFECTED: { status: 422, title: 'Validation Failed' },
   UPLOAD_REJECTED: { status: 422, title: 'Validation Failed' },
   SCANNER_UNAVAILABLE: { status: 503, title: 'Service Unavailable' },
+
+  // ── billing and payments (step 5) ──────────────────────────────────────
+  BILL_NOT_FOUND: { status: 404, title: 'Not Found' },
+  BILL_EMPTY: { status: 409, title: 'Conflict' },
+  BILL_NOT_OPEN: { status: 409, title: 'Conflict' },
+  BILL_ALREADY_PAID: { status: 409, title: 'Conflict' },
+  BILL_NOT_PAID: { status: 409, title: 'Conflict' },
+  BILL_TOTAL_MISMATCH: { status: 409, title: 'Conflict' },
+  DISCOUNT_EXCEEDS_TOTAL: { status: 422, title: 'Validation Failed' },
+  DUAL_CONTROL_REQUIRED: { status: 409, title: 'Conflict' },
+  PAYMENT_NOT_FOUND: { status: 404, title: 'Not Found' },
+  PAYMENT_METHOD_UNAVAILABLE: { status: 409, title: 'Conflict' },
+  PAYMENT_AMOUNT_MISMATCH: { status: 422, title: 'Validation Failed' },
+  PAYMENT_CURRENCY_MISMATCH: { status: 422, title: 'Validation Failed' },
+  PAYMENT_ALREADY_SETTLED: { status: 409, title: 'Conflict' },
+  PAYMENT_EXPIRED: { status: 409, title: 'Conflict' },
+  PAYMENT_NOT_PENDING: { status: 409, title: 'Conflict' },
+  PAYMENT_LIMIT_EXCEEDED: { status: 429, title: 'Too Many Requests' },
+  IDEMPOTENCY_KEY_REUSED: { status: 409, title: 'Conflict' },
+  WEBHOOK_SIGNATURE_INVALID: { status: 401, title: 'Unauthorized' },
+  WEBHOOK_REPLAYED: { status: 200, title: 'OK' },
+  REFUND_NOT_ALLOWED: { status: 409, title: 'Conflict' },
+  REVIEW_ALREADY_SUBMITTED: { status: 409, title: 'Conflict' },
+  EMAIL_HEADER_INVALID: { status: 422, title: 'Validation Failed' },
 } as const satisfies Record<string, ErrorDefinition>;
 
 export type ErrorCode = keyof typeof ERROR_CODES;

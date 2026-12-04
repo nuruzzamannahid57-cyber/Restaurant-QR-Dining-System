@@ -26,6 +26,20 @@ describe('log scrubber (B13 / A09)', () => {
     expect(scrubbed).not.toMatch(/\d{13,}/);
   });
 
+  it('masks a PAN arriving inside a gateway webhook payload (B5)', () => {
+    // A real SSLCommerz IPN carries card fields; none of them may reach a log line.
+    const payload = {
+      tran_id: 'qrd_abc_123',
+      card_no: '4111 1111 1111 1111',
+      note: 'paid with 5555-4444-3333-1111',
+    };
+    const scrubbed = JSON.stringify(scrubValue(payload));
+    expect(scrubbed).toContain('1111');
+    expect(scrubbed).not.toContain('4111 1111 1111');
+    expect(scrubbed).not.toMatch(/\d{13,}/);
+    expect(scrubbed).not.toContain('5555-4444');
+  });
+
   it('masks email local parts and BD phone numbers', () => {
     expect(scrubString('login for rahim@example.com')).toBe('login for r***@example.com');
     expect(scrubString('call +8801712345678')).toContain('***5678');
