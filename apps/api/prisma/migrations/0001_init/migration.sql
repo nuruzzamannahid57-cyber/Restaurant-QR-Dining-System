@@ -716,17 +716,23 @@ CREATE INDEX "payment_items_order_item_id_idx" ON "payment_items"("order_item_id
 CREATE TABLE "bill_emails" (
   "id" UUID NOT NULL,
   "bill_id" UUID NOT NULL,
+  "session_id" UUID,
+  "device_key" TEXT,
   "email" TEXT NOT NULL,
   "status" "EmailStatus" NOT NULL DEFAULT 'QUEUED',
   "provider" TEXT,
   "provider_message_id" TEXT,
   "consent_at" TIMESTAMP(3),
+  "attempts" INTEGER NOT NULL DEFAULT 0,
+  "next_attempt_at" TIMESTAMP(3),
   "error" TEXT,
   "sent_at" TIMESTAMP(3),
   "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY ("id")
 );
 CREATE INDEX "bill_emails_bill_id_idx" ON "bill_emails"("bill_id");
+CREATE INDEX "bill_emails_session_id_idx" ON "bill_emails"("session_id");
+CREATE INDEX "bill_emails_status_next_attempt_at_idx" ON "bill_emails"("status", "next_attempt_at");
 
 -- CreateTable
 CREATE TABLE "reviews" (

@@ -35,6 +35,10 @@ export class ReconciliationJob implements OnModuleInit, OnModuleDestroy {
 
   /** Exposed so a test can drive the schedule without waiting for a clock. */
   async tick(now: Date = new Date()): Promise<boolean> {
+    // Freshness is checked every tick, not once a day: the whole point is to notice
+    // that nobody has uploaded a report, and that is true at 09:00 as much as at 02:00.
+    await this.reconciliation.checkReportFreshness(now);
+
     const day = now.toISOString().slice(0, 10);
     if (now.getUTCHours() < 2 || this.lastRunDate === day) return false;
 

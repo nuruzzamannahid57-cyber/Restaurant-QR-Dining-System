@@ -21,6 +21,7 @@ import { TrafficModule } from './traffic/traffic.module';
 import { FloorModule } from './floor/floor.module';
 import { MenuModule } from './menu/menu.module';
 import { BillingModule } from './billing/billing.module';
+import { MailModule } from './mail/mail.module';
 import { OrdersModule } from './orders/orders.module';
 import { PaymentsModule } from './payments/payments.module';
 import { ReconciliationModule } from './reconciliation/reconciliation.module';
@@ -57,6 +58,7 @@ const globalGuards: Provider[] = [
     AuthModule,
     FloorModule,
     MenuModule,
+    MailModule,
     BillingModule,
     OrdersModule,
     PaymentsModule,

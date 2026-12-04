@@ -112,11 +112,15 @@ export type RefundUpdateData = Partial<Omit<RefundRow, 'id' | 'createdAt' | 'upd
 export interface BillEmailRow {
   id: string;
   billId: string;
+  sessionId: string | null;
+  deviceKey: string | null;
   email: string;
   status: 'QUEUED' | 'SENT' | 'FAILED';
   provider: string | null;
   providerMessageId: string | null;
   consentAt: Date | null;
+  attempts: number;
+  nextAttemptAt: Date | null;
   error: string | null;
   sentAt: Date | null;
   createdAt: Date;

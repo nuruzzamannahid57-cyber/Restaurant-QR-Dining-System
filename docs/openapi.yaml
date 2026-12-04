@@ -3769,3 +3769,69 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
       x-roles: [ADMIN]
       x-rate-limit: { burst: 60, window: 1m, scope: account }
+
+  /admin/bill-emails:
+    get:
+      operationId: listBillEmails
+      tags: [Billing]
+      summary: E-bills pending, failed and recently sent
+      description: |
+        Delivery is asynchronous (D-39): a guest's request records the e-bill and a
+        dispatcher sends it, retrying with exponential backoff. This is where an operator
+        answers "the guest says it never arrived" from our own records instead of an SMTP
+        log nobody kept.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        '200':
+          description: E-bill delivery rows, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/BillEmail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 60, window: 1m, scope: account }
+
+  /admin/bill-emails/{id}/resend:
+    post:
+      operationId: resendBillEmail
+      tags: [Billing]
+      summary: Queue a failed or pending e-bill again
+      description: |
+        Creates a new delivery row for the same bill and address. The per-bill budget still
+        applies (`MAIL_SENDS_PER_BILL`, default two), and a bill that is not `PAID` cannot be
+        emailed at all.
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '202':
+          description: Queued for delivery
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, status]
+                properties:
+                  id: { type: string, format: uuid }
+                  status: { type: string, enum: [QUEUED] }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: The bill is not paid, or its send budget is exhausted
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 20, window: 1m, scope: account }
+      x-audit: bill.email_resent

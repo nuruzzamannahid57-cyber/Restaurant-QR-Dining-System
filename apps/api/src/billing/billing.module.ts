@@ -2,22 +2,28 @@ import { Module } from '@nestjs/common';
 import { AuditModule } from '../audit/audit.module';
 import { FloorModule } from '../floor/floor.module';
 import { GuestBillingController, StaffBillingController } from './billing.controller';
+import { EbillAdminController } from './ebill.admin.controller';
 import { EbillController } from './ebill.controller';
+import { EbillDispatcher } from './ebill.dispatcher';
 import { EbillService } from './ebill.service';
-import { RecordingMailer } from '../mail/recording.mailer';
-import { MAILER } from '../mail/mailer.port';
 import { BillingService } from './billing.service';
 
 /** Bills: totals in paisa, discounts with dual control, closing a settled table. */
 @Module({
   imports: [AuditModule, FloorModule],
-  controllers: [GuestBillingController, StaffBillingController, EbillController],
+  controllers: [
+    GuestBillingController,
+    StaffBillingController,
+    EbillController,
+    EbillAdminController,
+  ],
   providers: [
     BillingService,
     EbillService,
-    // The mail transport is a port: tests assert on exactly what would be sent,
-    // production substitutes a transactional provider behind the same interface.
-    { provide: MAILER, useClass: RecordingMailer },
+    EbillDispatcher,
+    // The mail transport comes from `MailModule`, chosen by the validated
+    // environment: SMTP in production, the recorder in tests. Nothing here binds a
+    // transport, so a test double cannot become the default by accident (D-39).
   ],
   exports: [BillingService],
 })

@@ -315,6 +315,17 @@ export interface Db {
     create(data: BillEmailCreateData): Promise<BillEmailRow>;
     byId(id: string): Promise<BillEmailRow | null>;
     listByBill(billId: string): Promise<BillEmailRow[]>;
+    /** Sends recorded for one session since a moment; the hourly budget is counted here. */
+    countBySessionSince(sessionId: string, since: Date): Promise<number>;
+    countByDeviceSince(deviceKey: string, since: Date): Promise<number>;
+    countSince(since: Date): Promise<number>;
+    /**
+     * Rows the dispatcher may send now. Claiming is what makes multi-instance safe:
+     * each row is leased by a conditional update, and a row two workers race for is
+     * given to exactly one of them.
+     */
+    claimDue(now: Date, leaseUntil: Date, limit: number): Promise<BillEmailRow[]>;
+    listByStatus(status: BillEmailRow['status'], limit: number): Promise<BillEmailRow[]>;
     update(
       id: string,
       patch: Partial<Omit<BillEmailRow, 'id' | 'createdAt'>>,

@@ -15,6 +15,7 @@ import { MfaService } from '../../src/auth/mfa.service';
 import { base32Decode, generateTotp, totpStep } from '../../src/auth/totp';
 import { defaultSettings } from '../../src/settings/defaults';
 import { SettingsRow } from '../../src/database/db.types';
+import { MAILER, MailerPort } from '../../src/mail/mailer.port';
 
 export interface TestContext {
   readonly app: INestApplication;
@@ -26,7 +27,7 @@ export interface TestContext {
 /** Boot the real application (all guards, filters, middleware) against the in-memory driver. */
 export async function createTestApp(
   settings: Partial<SettingsRow> = {},
-  options: { listen?: boolean } = {},
+  options: { listen?: boolean; mailer?: MailerPort } = {},
 ): Promise<TestContext> {
   // The gateway is never defaulted by the application (see env.schema.ts); the
   // test harness therefore has to ask for the mock by name and supply a secret.
@@ -34,9 +35,13 @@ export async function createTestApp(
   process.env.MOCK_GATEWAY_SECRET ??= '4f8b2c9d1e6a7b30c5d9e2f7a1b4c806d3e7f2a9b5c1d8e4';
   // DiscoveryModule is added here, not to AppModule: only the authorization-
   // matrix test needs to enumerate controllers.
-  const moduleRef = await Test.createTestingModule({
+  const builder = Test.createTestingModule({
     imports: [AppModule, DiscoveryModule],
-  }).compile();
+  });
+  // A test that needs a broken mail server substitutes the transport here rather
+  // than in the module graph: production never sees this path.
+  if (options.mailer) builder.overrideProvider(MAILER).useValue(options.mailer);
+  const moduleRef = await builder.compile();
   const app = moduleRef.createNestApplication<NestExpressApplication>({ bodyParser: false });
   configureApp(app, app.get(AppConfigService));
   await app.init();

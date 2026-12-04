@@ -942,11 +942,19 @@ model PaymentItem {
 model BillEmail {
   id                String      @id @default(uuid()) @db.Uuid
   billId            String      @map("bill_id") @db.Uuid
+  /// The session that asked for it: the per-session send budget is counted from here.
+  sessionId         String?     @map("session_id") @db.Uuid
+  /// The device that asked, so an hourly repeat is visible across sessions.
+  deviceKey         String?     @map("device_key")
   email             String
   status            EmailStatus @default(QUEUED)
   provider          String?
   providerMessageId String?     @map("provider_message_id")
   consentAt         DateTime?   @map("consent_at")
+  /// Delivery attempts so far; the backoff schedule is derived from it.
+  attempts          Int         @default(0)
+  /// When the dispatcher may try again. Also used as a lease while a send is in flight.
+  nextAttemptAt     DateTime?   @map("next_attempt_at")
   error             String?
   sentAt            DateTime?   @map("sent_at")
   createdAt         DateTime    @default(now()) @map("created_at")
@@ -954,6 +962,8 @@ model BillEmail {
   bill Bill @relation(fields: [billId], references: [id], onDelete: Cascade)
 
   @@index([billId])
+  @@index([sessionId])
+  @@index([status, nextAttemptAt])
   @@map("bill_emails")
 }
 

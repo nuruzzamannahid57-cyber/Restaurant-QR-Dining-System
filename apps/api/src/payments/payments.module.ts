@@ -9,6 +9,7 @@ import { GuestPaymentsController, StaffPaymentsController } from './payments.con
 import { RefundsController } from './refunds.controller';
 import { RefundsService } from './refunds.service';
 import { PaymentsService } from './payments.service';
+import { PaymentVelocityService } from './velocity.service';
 import { SslcommerzGateway } from './sslcommerz.gateway';
 
 /**
@@ -40,7 +41,7 @@ function gatewayProvider() {
 @Module({
   imports: [AuditModule, BillingModule, FloorModule],
   controllers: [GuestPaymentsController, StaffPaymentsController, RefundsController],
-  providers: [PaymentsService, RefundsService, gatewayProvider()],
+  providers: [PaymentsService, PaymentVelocityService, RefundsService, gatewayProvider()],
   exports: [PaymentsService],
 })
 export class PaymentsModule {}

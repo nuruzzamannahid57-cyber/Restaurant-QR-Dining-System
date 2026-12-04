@@ -753,6 +753,37 @@ export class MemoryDb implements Db {
     byId: async (id: string): Promise<BillEmailRow | null> => clone(this.billEmailRows.get(id)),
     listByBill: async (billId: string): Promise<BillEmailRow[]> =>
       [...this.billEmailRows.values()].filter((row) => row.billId === billId).map(clone),
+    countBySessionSince: async (sessionId: string, since: Date): Promise<number> =>
+      [...this.billEmailRows.values()].filter(
+        (row) => row.sessionId === sessionId && row.createdAt >= since,
+      ).length,
+    countByDeviceSince: async (deviceKey: string, since: Date): Promise<number> =>
+      [...this.billEmailRows.values()].filter(
+        (row) => row.deviceKey === deviceKey && row.createdAt >= since,
+      ).length,
+    countSince: async (since: Date): Promise<number> =>
+      [...this.billEmailRows.values()].filter((row) => row.createdAt >= since).length,
+    claimDue: async (now: Date, leaseUntil: Date, limit: number): Promise<BillEmailRow[]> => {
+      const due = [...this.billEmailRows.values()]
+        .filter(
+          (row) =>
+            row.status === 'QUEUED' &&
+            (row.nextAttemptAt === null || row.nextAttemptAt <= now) &&
+            row.attempts < 100,
+        )
+        .sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime())
+        .slice(0, limit);
+      // The lease is taken under the single-threaded event loop, which is atomic
+      // enough for this driver; the SQL driver does it with a conditional update.
+      for (const row of due) row.nextAttemptAt = leaseUntil;
+      return due.map(clone);
+    },
+    listByStatus: async (status: BillEmailRow['status'], limit: number): Promise<BillEmailRow[]> =>
+      [...this.billEmailRows.values()]
+        .filter((row) => row.status === status)
+        .sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime())
+        .slice(0, limit)
+        .map(clone),
     update: async (
       id: string,
       patch: Partial<Omit<BillEmailRow, 'id' | 'createdAt'>>,

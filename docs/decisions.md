@@ -484,3 +484,100 @@ One bug is worth recording, because it hid all of the above for two runs: the ve
 **unquoted** heredoc, so bash expanded every `${…}` template literal, hit `bad substitution` on the first one, and exited
 1 before node ever started. The check therefore only ever said "Process completed with exit code 1", and no finding was
 ever named. The heredoc is quoted now, and the script is syntax-checked (`node --check`) as part of the same step.
+
+## D-38 — Payment velocity by traffic class: the venue is not a client address
+
+The first velocity rule counted every payment attempt per client address and refused at
+twenty an hour. Behind one venue NAT address that is not a fraud control, it is a queue:
+the whole room shares the address, so the twentieth guest of the evening is refused along
+with a card-testing script, and the counter never even looks at the thing that distinguishes
+them — whether the attempt **failed**.
+
+`PaymentVelocityService` separates the two populations (`trafficClass`, D-25):
+
+| Who               | Counted                      | Blocked at                                                         | Why                                                                                |
+| ----------------- | ---------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| Off-site          | every attempt, per address   | `PAYMENT_VELOCITY_MAX_ATTEMPTS` (20/h)                             | there is no shared-address excuse outside the venue                                |
+| Venue, per device | **failed/declined** attempts | `PAYMENT_VENUE_DEVICE_FAILURES` (3/h)                              | trying a stolen card until it works is per-device behaviour; a mistyped PIN is not |
+| Venue, per table  | every attempt                | `PAYMENT_VENUE_TABLE_ATTEMPTS` (60/h)                              | bounds one table without expressing an opinion about the room                      |
+| Venue, whole room | every attempt                | **never blocks** — `PAYMENT_VENUE_CEILING_ATTEMPTS` (500/h) alerts | a busy Friday must not look like an attack                                         |
+| Venue, whole room | failures                     | **never blocks** — `PAYMENT_VENUE_FAILURE_ALERT` (20/h) alerts     | a card-testing run across many devices is visible without cutting off trade        |
+| Any               | attempts per session         | `enforceFraudLimits` (8 / 10 min, from the database)               | the durable per-bill bound                                                         |
+
+The device is `X-Device-Id` when the browser sends one, otherwise the session — a table
+holds one session token, so rotating sessions still meets the per-table and room bounds.
+Admission happens **after** the idempotency check, so a client retrying a request has not
+made a second attempt.
+
+Limits are per process and in memory, as the counter they replace was: a restart clears the
+window, and the durable bounds remain the per-session cap and the payment rows themselves.
+The HTTP rate limit in front of `POST /payments` was raised to 120/min for venue traffic for
+the same reason the service rule changed — it is a flood ceiling, not a fairness control,
+and with 30 it would have refused the fortieth table before the velocity logic ever ran.
+
+`VL-02` proves the room case (forty tables, one address, forty completed payments, an alert
+and no refusal); `VL-03` proves the device case (three declines block that device alone,
+while another device at the same address pays).
+
+## D-39 — The e-bill leaves through the restaurant's own mailbox
+
+Mail is not a platform dependency. The restaurant's address is on the bill, its domain's
+reputation carries it, and the credential is a mailbox the restaurant can revoke — so the
+transport is **SMTP to the restaurant's own mailbox**, with no third-party email service
+between the guest and the restaurant.
+
+- **The adapter is Nodemailer** (`6.9.16`, pinned exactly) — the SMTP client, not a mail
+  service. It is the one runtime dependency this step adds, it is covered by the blocking
+  `npm audit` job like everything else, and `SmtpMailer` wraps it: transport options are
+  built here, headers are stripped here, and failures are reduced to a class name here, so
+  the library's own logging and defaults are never the last word.
+- **Configuration is fail-closed.** `MAIL_TRANSPORT` has no default outside a test run;
+  production must name `smtp` and carry `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD`,
+  `MAIL_FROM_NAME` and `MAIL_FROM_ADDRESS`, and `recording` is refused there. TLS is 1.2
+  minimum with certificate verification always on, and on 587 `requireTLS` makes the
+  upgrade mandatory — there is deliberately no flag to loosen either. The password comes
+  from the environment, never the database, and the log scrubber redacts both
+  `SMTP_PASSWORD=…` and `smtpPassword: …`.
+- **`RecordingMailer` is a test double, and behaves like one.** It is only the default
+  under `NODE_ENV=test`; elsewhere it must be asked for by name, it refuses to be
+  constructed in production, and it retains bodies and addresses **only** in a test run.
+  A development machine gets a counter.
+- **The endpoint is a bill-request, not a mail relay.** A guest can type any address, so
+  sending is bounded by ownership and budget: only a `PAID` bill of the guest's own
+  session, at most `MAIL_SENDS_PER_BILL` (2) sends per bill, `MAIL_RESEND_INTERVAL_SECONDS`
+  (600) apart, at most `MAIL_SENDS_PER_HOUR` (5) per session or device, and a
+  restaurant-wide `MAIL_DAILY_LIMIT` (200) that **defers to the next UTC day and alerts**
+  rather than dropping. The body is a fixed template of our own numbers; dish data reaches
+  only the PDF, escaped. Addresses are normalised (lower-cased) and refused if they carry
+  CR/LF/NUL, list separators, or a throwaway domain (`MAIL_BLOCKED_DOMAINS` overrides).
+- **Payment never waits for SMTP.** The request writes a `QUEUED` row and answers
+  `202 Accepted` ("email pending"); a dispatcher leases due rows (`claimDue`, a conditional
+  update, so two instances cannot both send), renders the PDF, sends, and retries with
+  exponential backoff (1m, 2m, 4m… capped at 1h) up to `MAIL_MAX_ATTEMPTS` (5). Failures
+  are recorded as a class name, never the address book or the body. If SMTP is down, the
+  bill stays `PAID`, the guest downloads the PDF in the app, and the row waits.
+- **The admin can see it.** `GET /admin/bill-emails` lists queued, failed and recently sent
+  rows; `POST /admin/bill-emails/:id/resend` re-queues one, under the same per-bill budget
+  (`ADMIN` only — the authorization matrix has both rows). Setup, app passwords and the
+  SPF/DKIM/DMARC records are in `docs/email-setup.md`.
+
+Tests: `MR-01…08` (unpaid refused, queued-not-sent then dispatched, per-bill spacing and
+cap, per-device hourly cap, SMTP outage leaving payment completed and the row queued,
+admin list with `CASHIER` refused, admin resend, daily ceiling deferring and alerting),
+plus `smtp.mailer.spec.ts` (TLS floor, header stripping, single-recipient rule, no
+credentials in the message) and the `env.schema` cases for a production boot without a
+mailbox.
+
+## D-40 — Silence is the failure nobody reports
+
+Reconciliation already treats a missing settlement file as a `FAILED` run with an alert.
+That is not enough: if nobody downloads the aggregator's report for a week, every day fails
+the same way and the alert becomes background noise — the ledger still balances, and the
+one control that would notice a real discrepancy has quietly stopped running.
+
+So the age of the last **ingested** report is a control in its own right: the job checks it
+on every tick and, past 48 hours, raises `reconciliation.report_overdue` (audit row, staff
+broadcast, error log) — at most once a day, so the alert keeps its weight. The procedure
+for obtaining and uploading the file, and who owns it, is written down in
+`docs/payments-sandbox.md § 6` rather than assumed. `RC-02` covers the alert and its
+once-a-day bound.

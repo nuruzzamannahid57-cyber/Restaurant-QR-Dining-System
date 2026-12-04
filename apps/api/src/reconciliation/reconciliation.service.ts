@@ -39,9 +39,13 @@ export interface ReconciliationView {
  * entry, staff broadcast, error log) and never a silent adjustment — the ledger is
  * not rewritten to agree with the report, or the report becomes unfalsifiable.
  */
+/** After this long without an ingested settlement report, the admin is told. */
+const REPORT_MAX_AGE_HOURS = 48;
+
 @Injectable()
 export class ReconciliationService {
   private readonly logger = new Logger(ReconciliationService.name);
+  private lastOverdueAlertDay: string | null = null;
 
   constructor(
     @Inject(DB) private readonly db: Db,
@@ -154,6 +158,57 @@ export class ReconciliationService {
 
   async history(limit = 30): Promise<ReconciliationRow[]> {
     return this.db.reconciliation.listRecent(limit);
+  }
+
+  /**
+   * Silence is the failure mode nobody notices (D-40).
+   *
+   * A reconciliation run that cannot find its settlement file is already a `FAILED`
+   * run and an alert, but the quieter case is that nobody downloads the file at all:
+   * the daily job keeps failing, the alerts become background noise, and the person
+   * who is supposed to upload the report has left. So the age of the last *ingested*
+   * report is checked on every tick, and 48 hours without one is an admin alert in
+   * its own right — separate from any single day's comparison.
+   */
+  async reportFreshness(now: Date = new Date()): Promise<{
+    lastIngestedAt: Date | null;
+    hoursSince: number | null;
+    overdue: boolean;
+  }> {
+    const runs = await this.db.reconciliation.listRecent(30);
+    const ingested = runs
+      .filter((run) => run.status === 'MATCHED' || run.status === 'MISMATCH')
+      .map((run) => run.finishedAt ?? run.businessDate)
+      .sort((left, right) => right.getTime() - left.getTime())[0];
+
+    if (!ingested) return { lastIngestedAt: null, hoursSince: null, overdue: true };
+    const hoursSince = (now.getTime() - ingested.getTime()) / 3_600_000;
+    return { lastIngestedAt: ingested, hoursSince, overdue: hoursSince > REPORT_MAX_AGE_HOURS };
+  }
+
+  /** Called by the job; alerts at most once a day so the alert itself stays meaningful. */
+  async checkReportFreshness(now: Date = new Date()): Promise<boolean> {
+    const freshness = await this.reportFreshness(now);
+    if (!freshness.overdue) return false;
+
+    const day = now.toISOString().slice(0, 10);
+    if (this.lastOverdueAlertDay === day) return false;
+    this.lastOverdueAlertDay = day;
+
+    const detail = {
+      lastIngestedAt: freshness.lastIngestedAt?.toISOString() ?? null,
+      hoursSince: freshness.hoursSince === null ? null : Math.round(freshness.hoursSince),
+      maxAgeHours: REPORT_MAX_AGE_HOURS,
+    };
+    this.logger.error('no settlement report has been ingested in 48 hours', detail);
+    this.bus.publish({ room: STAFF_ROOM, event: 'reconciliation.report_overdue', payload: detail });
+    await this.audit.record({
+      action: 'reconciliation.report_overdue',
+      entity: 'ReconciliationRun',
+      entityId: null,
+      metadata: detail,
+    });
+    return true;
   }
 
   private gatewayOfRecord(): PaymentRow['gateway'] {

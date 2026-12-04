@@ -16,7 +16,15 @@ const REDACTED = '[redacted]';
 const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const BEARER_PATTERN = /\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
 const SECRET_ASSIGNMENT_PATTERN =
-  /\b(password|passwd|pwd|secret|token|api[_-]?key|authorization|totp|otp|code|pin)\b(["']?\s*[:=]\s*)(["']?)([^\s,"'&}]{3,})\3/gi;
+  /\b([A-Za-z0-9]*(?:password|passwd|pwd)|secret|token|api[_-]?key|authorization|totp|otp|code|pin)\b(["']?\s*[:=]\s*)(["']?)([^\s,"'&}]{3,})\3/gi;
+/**
+ * Environment-style secret names. `\bpassword\b` above cannot match
+ * `SMTP_PASSWORD=` because `_` is a word character, and that is exactly the shape a
+ * configuration dump or a startup error takes. Upper-case names only, so ordinary
+ * prose is untouched.
+ */
+const ENV_SECRET_PATTERN =
+  /\b([A-Z][A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_KEY|PRIVATE_KEY))\b(\s*[=:]\s*)(["']?)([^\s,"'&}]{3,})\3/g;
 const COOKIE_PATTERN = /\b(__Host-[A-Za-z0-9_-]+|qrsess|qrrefresh|csrf)=([^;,\s]+)/g;
 const PAN_PATTERN = /\b(?:\d[ -]?){12,18}\d\b/g;
 const EMAIL_PATTERN = /\b([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/g;
@@ -34,6 +42,9 @@ export function scrubString(input: string): string {
   value = value.replace(JWT_PATTERN, REDACTED);
   value = value.replace(COOKIE_PATTERN, (_match, name: string) => `${name}=${REDACTED}`);
   value = value.replace(SECRET_ASSIGNMENT_PATTERN, (_m, key: string, sep: string) => {
+    return `${key}${sep}${REDACTED}`;
+  });
+  value = value.replace(ENV_SECRET_PATTERN, (_m, key: string, sep: string) => {
     return `${key}${sep}${REDACTED}`;
   });
   value = value.replace(
@@ -68,6 +79,11 @@ const SENSITIVE_KEYS = new Set([
   'jwtsecret',
   'mfaencryptionkey',
   'databaseurl',
+  // Mail credentials. The SMTP password is the one secret this application holds
+  // that belongs to somebody else's server, and it must never reach a log line.
+  'smtppassword',
+  'smtppass',
+  'mailpassword',
 ]);
 
 export function isSensitiveKey(key: string): boolean {

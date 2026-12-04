@@ -767,6 +767,43 @@ export class PrismaDb implements Db {
     byId: async (id: string) => this.client.billEmail.findUnique({ where: { id } }),
     listByBill: async (billId: string) =>
       this.client.billEmail.findMany({ where: { billId }, orderBy: { createdAt: 'desc' } }),
+    countBySessionSince: async (sessionId: string, since: Date) =>
+      this.client.billEmail.count({ where: { sessionId, createdAt: { gte: since } } }),
+    countByDeviceSince: async (deviceKey: string, since: Date) =>
+      this.client.billEmail.count({ where: { deviceKey, createdAt: { gte: since } } }),
+    countSince: async (since: Date) =>
+      this.client.billEmail.count({ where: { createdAt: { gte: since } } }),
+    claimDue: async (now: Date, leaseUntil: Date, limit: number) => {
+      // Find candidates, then claim each with a conditional update: an update that
+      // matches no row means another worker took it, so it is not ours to send.
+      const candidates = await this.client.billEmail.findMany({
+        where: {
+          status: 'QUEUED',
+          OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }],
+        },
+        orderBy: { createdAt: 'asc' },
+        take: limit,
+      });
+      const claimed: BillEmailRow[] = [];
+      for (const candidate of candidates) {
+        const result = await this.client.billEmail.updateMany({
+          where: {
+            id: candidate.id,
+            status: 'QUEUED',
+            OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }],
+          },
+          data: { nextAttemptAt: leaseUntil },
+        });
+        if (result.count === 1) claimed.push({ ...candidate, nextAttemptAt: leaseUntil });
+      }
+      return claimed;
+    },
+    listByStatus: async (status: BillEmailRow['status'], limit: number) =>
+      this.client.billEmail.findMany({
+        where: { status },
+        orderBy: { createdAt: 'desc' },
+        take: limit,
+      }),
     update: async (id: string, patch: Partial<Omit<BillEmailRow, 'id' | 'createdAt'>>) =>
       this.guard(() => this.client.billEmail.update({ where: { id }, data: patch })),
   };

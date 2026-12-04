@@ -16,8 +16,10 @@ function reportSourceProvider() {
   return {
     provide: SETTLEMENT_REPORT_SOURCE,
     inject: [AppConfigService],
-    useFactory: () =>
-      new FileSettlementReportSource(process.env.SETTLEMENT_REPORT_DIR ?? './settlement-reports'),
+    // From the validated configuration, like every other operational path — a raw
+    // `process.env` read here would be the one setting no boot check covers.
+    useFactory: (config: AppConfigService) =>
+      new FileSettlementReportSource(config.all.settlementReportDir),
   };
 }
 

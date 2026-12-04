@@ -1,6 +1,8 @@
 import request from 'supertest';
 import { toPaisa } from '@qrdining/shared';
 import { generateSessionToken, hashSessionToken } from '../src/floor/tokens';
+import { EbillService } from '../src/billing/ebill.service';
+import { ReconciliationService } from '../src/reconciliation/reconciliation.service';
 import { MAILER } from '../src/mail/mailer.port';
 import { RecordingMailer } from '../src/mail/recording.mailer';
 import {
@@ -314,6 +316,38 @@ describe('step 5b: refunds, reconciliation, velocity, e-bill', () => {
     expect(statuses[3]).toBe(429);
   });
 
+  it('RC-02 no settlement report for 48 hours is an alert in its own right', async () => {
+    // The last report anybody ingested was five days ago. Nothing else has run yet.
+    const stale = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000);
+    await ctx.db.reconciliation.create({
+      businessDate: stale,
+      provider: 'MOCK',
+      expectedAmount: '0.00',
+      settledAmount: '0.00',
+      currency: 'BDT',
+      paymentCount: 0,
+      mismatchCount: 0,
+      status: 'MATCHED',
+      details: { mismatches: [], sourceFailed: false },
+      finishedAt: stale,
+    });
+
+    const reconciliation = ctx.app.get(ReconciliationService);
+    const freshness = await reconciliation.reportFreshness(new Date());
+    expect(freshness.overdue).toBe(true);
+    expect(Math.round(freshness.hoursSince as number)).toBeGreaterThanOrEqual(120);
+
+    expect(await reconciliation.checkReportFreshness(new Date())).toBe(true);
+    const alerts = await ctx.db.audit.list({ action: 'reconciliation.report_overdue', limit: 10 });
+    expect(alerts).toHaveLength(1);
+
+    // Once a day is enough: a second tick does not repeat the alert.
+    expect(await reconciliation.checkReportFreshness(new Date())).toBe(false);
+    expect(
+      await ctx.db.audit.list({ action: 'reconciliation.report_overdue', limit: 10 }),
+    ).toHaveLength(1);
+  });
+
   it('RC-01 reconciliation alerts on a mismatch, and matches an identical report', async () => {
     // Reconciliation compares the *aggregator's* settlement with our ledger, so the
     // payment has to have gone through the gateway (cash has gateway NONE and is
@@ -435,15 +469,33 @@ describe('step 5b: refunds, reconciliation, velocity, e-bill', () => {
       .send({ items: [{ menuItemId: evil.id, quantity: 1 }] })
       .expect(201);
 
+    // Pay the bill first: the e-bill is only for a settled bill (D-39).
+    const started = await request(ctx.server)
+      .post('/payments')
+      .set('X-Table-Session', token)
+      .set('X-Forwarded-For', uniqueIp())
+      .set('Idempotency-Key', `idem_ebill_${Date.now().toString(36)}`)
+      .send({ method: 'BKASH' })
+      .expect(201);
+    const reference = (await ctx.db.payments.byId(started.body.id as string))
+      ?.gatewayReference as string;
+    await request(ctx.server)
+      .get(`/payments/returns/mock?tran_id=${reference}`)
+      .set('X-Forwarded-For', uniqueIp())
+      .expect(200);
+
     const mailer = ctx.app.get<RecordingMailer>(MAILER);
     mailer.clear();
 
+    // 202: recorded and queued. The guest does not wait for SMTP.
     const response = await request(ctx.server)
       .post('/bills/email')
       .set('X-Table-Session', token)
       .send({ email: 'guest@example.com' })
-      .expect(200);
-    expect(response.body.status).toBe('SENT');
+      .expect(202);
+    expect(response.body.status).toBe('QUEUED');
+
+    await ctx.app.get(EbillService).dispatchDue();
 
     const mail = mailer.sent[0] as NonNullable<(typeof mailer.sent)[number]>;
     expect(mail.to).toBe('guest@example.com');

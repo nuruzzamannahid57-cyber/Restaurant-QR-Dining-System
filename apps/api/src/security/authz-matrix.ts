@@ -455,6 +455,20 @@ export const AUTHORIZATION_MATRIX: readonly RouteRule[] = [
     rateLimit: 'guest.bill_email',
   },
   {
+    method: 'GET',
+    path: '/admin/bill-emails',
+    access: 'staff',
+    roles: ['ADMIN'],
+    rateLimit: 'admin.bill_emails',
+  },
+  {
+    method: 'POST',
+    path: '/admin/bill-emails/:id/resend',
+    access: 'staff',
+    roles: ['ADMIN'],
+    rateLimit: 'admin.bill_email_resend',
+  },
+  {
     method: 'POST',
     path: '/admin/reconciliation/run',
     access: 'staff',
