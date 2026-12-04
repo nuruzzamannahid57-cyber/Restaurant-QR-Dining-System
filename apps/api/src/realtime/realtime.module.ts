@@ -1,10 +1,18 @@
 import { Global, Module } from '@nestjs/common';
+import { AuthModule } from '../auth/auth.module';
+import { DatabaseModule } from '../database/database.module';
 import { RealtimeBus } from './realtime.bus';
+import { RealtimeGateway } from './realtime.gateway';
 
-/** Global so any domain service can publish without importing the transport. */
+/**
+ * Realtime transport. Global so any domain service can publish to the bus without
+ * importing Socket.IO, and so the gateway can resolve `Db` and `TokenService`
+ * without every feature module having to re-export them.
+ */
 @Global()
 @Module({
-  providers: [RealtimeBus],
+  imports: [AuthModule, DatabaseModule],
+  providers: [RealtimeBus, RealtimeGateway],
   exports: [RealtimeBus],
 })
 export class RealtimeModule {}

@@ -24,7 +24,10 @@ export interface TestContext {
 }
 
 /** Boot the real application (all guards, filters, middleware) against the in-memory driver. */
-export async function createTestApp(settings: Partial<SettingsRow> = {}): Promise<TestContext> {
+export async function createTestApp(
+  settings: Partial<SettingsRow> = {},
+  options: { listen?: boolean } = {},
+): Promise<TestContext> {
   // DiscoveryModule is added here, not to AppModule: only the authorization-
   // matrix test needs to enumerate controllers.
   const moduleRef = await Test.createTestingModule({
@@ -33,6 +36,9 @@ export async function createTestApp(settings: Partial<SettingsRow> = {}): Promis
   const app = moduleRef.createNestApplication<NestExpressApplication>({ bodyParser: false });
   configureApp(app, app.get(AppConfigService));
   await app.init();
+  // Socket.IO only attaches to the HTTP server once the application is actually
+  // listening, so the realtime suite asks for a real (ephemeral) port.
+  if (options.listen) await app.listen(0);
   const db = app.get<Db>(DB);
   // The singleton row starts with production defaults; tests may override.
   if (Object.keys(settings).length > 0) {
