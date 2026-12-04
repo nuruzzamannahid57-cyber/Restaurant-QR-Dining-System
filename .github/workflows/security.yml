@@ -115,6 +115,10 @@ jobs:
           restore-keys: trivy-db-
       - name: Scan the image
         id: scan
+        # OS packages only. Language dependencies are covered by the blocking
+        # `npm audit --omit=dev --audit-level=high` job and by Dependabot, with a
+        # database and severity policy tuned to npm; scanning node_modules here as
+        # well duplicates that signal with a different verdict and no owner.
         env:
           # The default DB path goes through a Google-hosted mirror that rate-limits
           # shared runners (HTTP 429), which fails the scan for reasons that have
@@ -134,6 +138,7 @@ jobs:
             aquasec/trivy:0.67.2 image \
             --severity HIGH,CRITICAL \
             --ignore-unfixed \
+            --vuln-type os \
             --format json \
             --output /out/trivy.json \
             --no-progress \
@@ -177,7 +182,9 @@ jobs:
           // Surface each finding as an annotation *and* in the job summary: the job
           // log is not always retrievable from a script, annotations are.
           for (const finding of findings.slice(0, 20)) {
-            console.log(`::error title=${finding.VulnerabilityID} in ${finding.PkgName}::${finding.Severity} ${finding.PkgName} ${finding.InstalledVersion} → ${finding.FixedVersion} (${finding.VulnerabilityID}) in ${finding.Target}`);
+            console.log(
+              `::error title=${finding.VulnerabilityID}::${finding.VulnerabilityID} ${finding.PkgName} ${finding.InstalledVersion} fixed in ${finding.FixedVersion} (${finding.Target})`,
+            );
           }
           const rows = findings
             .map((f) => `| ${f.VulnerabilityID} | ${f.Severity} | ${f.PkgName} | ${f.InstalledVersion} | ${f.FixedVersion} | ${f.Target} |`)
