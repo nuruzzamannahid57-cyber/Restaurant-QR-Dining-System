@@ -7,6 +7,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   Req,
 } from '@nestjs/common';
 import { z } from 'zod';
@@ -62,6 +63,24 @@ export class GuestPaymentsController {
     }
     const { session } = await this.sessions.requireSession(sessionToken);
     return this.payments.start(session.id, session.tableId, { ...body, idempotencyKey });
+  }
+
+  /**
+   * Where the hosted checkout sends the guest back. Deliberately does not trust
+   * the query string: it looks the payment up by `tran_id` and settles only if the
+   * gateway's own transaction search agrees. Safe to hit twice.
+   */
+  @Get('payments/returns/:provider')
+  @RateLimit({
+    name: 'guest.payment_return',
+    primary: { scope: 'ip', burst: 60, windowSeconds: 60 },
+  })
+  async returned(@Param('provider') provider: string, @Query('tran_id') tranId?: string) {
+    if (provider !== 'mock' && provider !== 'sslcommerz') {
+      throw new ApiError('NOT_FOUND', 'Unknown provider.');
+    }
+    if (!tranId) throw new ApiError('VALIDATION_FAILED', 'Missing tran_id.');
+    return this.payments.settleFromReturn(tranId);
   }
 
   @Get('payments/:id')

@@ -15,7 +15,16 @@ const loginSpec: RateLimitSpec = {
 
 function service(): { limiter: RateLimitService; store: MemoryRateLimitStore } {
   const store = new MemoryRateLimitStore();
-  const config = new AppConfigService(loadConfig(process.env));
+  // Configuration is validated as a whole, payments included; this suite only
+  // cares about the limiter, so it supplies a valid mock-gateway environment.
+  const config = new AppConfigService(
+    loadConfig({
+      ...process.env,
+      PAYMENT_GATEWAY: 'mock',
+      MOCK_GATEWAY_SECRET:
+        process.env.MOCK_GATEWAY_SECRET ?? '4f8b2c9d1e6a7b30c5d9e2f7a1b4c806d3e7f2a9b5c1d8e4',
+    }),
+  );
   return { limiter: new RateLimitService(store, config), store };
 }
 

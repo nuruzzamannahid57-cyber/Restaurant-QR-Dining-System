@@ -248,3 +248,20 @@ deployment that forgets ClamAV cannot publish unscanned files.
   an outage, so alert on it rather than blocking uploads.
 - **Verification**: `docker compose exec clamav clamdcheck.sh`, and the CI job
   `uploads · live ClamAV scan` runs the real INSTREAM path on every push.
+
+## Payments
+
+The API has no default payment gateway and will not start without one.
+
+| Variable                                            | Production                                   | Development / test               |
+| --------------------------------------------------- | -------------------------------------------- | -------------------------------- |
+| `PAYMENT_GATEWAY`                                   | `sslcommerz` (anything else is a boot error) | `mock`                           |
+| `MOCK_GATEWAY_SECRET`                               | must be **unset**                            | required, `openssl rand -hex 32` |
+| `SSLCOMMERZ_STORE_ID` / `SSLCOMMERZ_STORE_PASSWORD` | required                                     | only when using SSLCommerz       |
+| `SSLCOMMERZ_SANDBOX`                                | must be `false`                              | `true`                           |
+| `PAYMENT_RETURN_BASE_URL`                           | public HTTPS origin                          | `http://localhost:3000`          |
+
+Register the IPN URL in the SSLCommerz merchant panel as
+`https://api.<domain>/payments/webhooks/sslcommerz`. See `docs/payments-sandbox.md` for the
+manual sandbox walkthrough, and D-34/D-35 in `docs/decisions.md` for why the choice fails
+closed and how `val_id` differs from `tran_id`.

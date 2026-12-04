@@ -19,7 +19,7 @@ import {
  * Payments: the adversarial cases. Forged signatures, redelivered webhooks,
  * tampered amounts, a race between two settlements, and the cash path.
  */
-const SECRET = 'test-mock-gateway-secret-0123456789';
+const SECRET = '9c1f4a7b2e8d3056fb6c9a4e17d2b8f3a05c6e9d21b7f4a8';
 
 /** A distinct client address per request, so per-IP limits do not cross tests. */
 let ipCounter = 1;
@@ -394,6 +394,70 @@ describe('payments: webhooks, idempotency and cash', () => {
       .set('X-Step-Up-Token', cashierStepUp)
       .expect(409);
     expect(late.body.code).toBe('PAYMENT_NOT_PENDING');
+  });
+
+  it('PAY-11 a webhook signed with the retired default secret is rejected', async () => {
+    const { token } = await seatedWithBill();
+    const started = await startOnline(token).expect(201);
+    const payment = await ctx.db.payments.byId(started.body.id as string);
+    const reference = payment?.gatewayReference as string;
+
+    const payload = JSON.stringify({ eventId: 'evt_old_secret', reference });
+    const forgedSignature = createHmac('sha256', 'mock-gateway-secret-for-tests')
+      .update(payload, 'utf8')
+      .digest('hex');
+
+    const response = await webhook(
+      { eventId: 'evt_old_secret', reference },
+      { signature: forgedSignature },
+    ).expect(401);
+    expect(response.body.code).toBe('WEBHOOK_SIGNATURE_INVALID');
+    expect((await ctx.db.payments.byId(payment?.id as string))?.status).toBe('INITIATED');
+  });
+
+  it('PAY-12 payment references are unguessable, not time-seeded', async () => {
+    const first = await seatedWithBill();
+    const second = await seatedWithBill();
+
+    const a = (await ctx.db.payments.byId((await startOnline(first.token).expect(201)).body.id))
+      ?.gatewayReference;
+    const b = (await ctx.db.payments.byId((await startOnline(second.token).expect(201)).body.id))
+      ?.gatewayReference;
+
+    expect(a).toMatch(/^qrd_[0-9a-f]{8}_[0-9a-z]+_[0-9a-f]{18}$/);
+    expect(b).toMatch(/^qrd_[0-9a-f]{8}_[0-9a-z]+_[0-9a-f]{18}$/);
+    expect(a).not.toBe(b);
+  });
+
+  it('PAY-13 the redirect-return path settles only on the gateway’s own confirmation', async () => {
+    const { token, billId } = await seatedWithBill();
+    const started = await startOnline(token).expect(201);
+    const reference = (await ctx.db.payments.byId(started.body.id as string))
+      ?.gatewayReference as string;
+
+    // A reference we never issued must not settle anything.
+    await request(ctx.server)
+      .get('/payments/returns/mock?tran_id=qrd_deadbeef_forged_000000000000000000')
+      .set('X-Forwarded-For', nextIp())
+      .expect(404);
+
+    // Our own reference is confirmed by the gateway and then settled.
+    const returned = await request(ctx.server)
+      .get(`/payments/returns/mock?tran_id=${reference}`)
+      .set('X-Forwarded-For', nextIp())
+      .expect(200);
+    expect(returned.body).toEqual({ ok: true, settled: true, status: 'SUCCESS' });
+
+    // Hitting it twice is harmless.
+    const again = await request(ctx.server)
+      .get(`/payments/returns/mock?tran_id=${reference}`)
+      .set('X-Forwarded-For', nextIp())
+      .expect(200);
+    expect(again.body.settled).toBe(false);
+
+    const bill = await ctx.db.bills.byId(billId);
+    expect(bill?.amountPaid).toBe('900.00');
+    expect(bill?.status).toBe('PAID');
   });
 
   it('PAY-09 an equal split charges shares that add up to the bill', async () => {

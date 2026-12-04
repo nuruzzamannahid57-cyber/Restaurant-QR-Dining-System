@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { AuditModule } from '../audit/audit.module';
 import { BillingModule } from '../billing/billing.module';
+import { AppConfigService } from '../config/config.module';
 import { FloorModule } from '../floor/floor.module';
 import { MockGateway } from './mock.gateway';
 import { PAYMENT_GATEWAY } from './gateway.port';
@@ -9,27 +10,27 @@ import { PaymentsService } from './payments.service';
 import { SslcommerzGateway } from './sslcommerz.gateway';
 
 /**
- * Gateway selection, read at start-up. The mock is a full implementation of the
- * same contract and signs its webhooks with HMAC-SHA256, so the whole path is
- * testable; SSLCommerz is the production aggregator (D-05).
+ * Gateway selection, from the validated configuration only (never from raw
+ * `process.env` at request time). The choice is already constrained at boot:
+ * production must be SSLCommerz, and mock construction is refused there.
  */
 function gatewayProvider() {
   return {
     provide: PAYMENT_GATEWAY,
-    useFactory: () => {
-      const base = process.env.PUBLIC_BASE_URL ?? 'http://localhost:3000';
-      if (process.env.PAYMENT_GATEWAY === 'sslcommerz') {
-        return new SslcommerzGateway({
-          storeId: process.env.SSLCOMMERZ_STORE_ID ?? '',
-          storePassword: process.env.SSLCOMMERZ_STORE_PASSWORD ?? '',
-          sandbox: process.env.SSLCOMMERZ_SANDBOX !== 'false',
-          publicBaseUrl: base,
-        });
+    inject: [AppConfigService],
+    useFactory: (config: AppConfigService) => {
+      const payments = config.all.payments;
+
+      if (payments.gateway === 'sslcommerz') {
+        const settings = payments.sslcommerz;
+        if (!settings) throw new Error('SSLCommerz is selected but not configured');
+        return new SslcommerzGateway({ ...settings, publicBaseUrl: payments.returnBaseUrl });
       }
-      return new MockGateway(
-        process.env.MOCK_GATEWAY_SECRET ?? 'mock-gateway-secret-for-tests',
-        base,
-      );
+
+      if (!payments.mockSecret) {
+        throw new Error('MOCK_GATEWAY_SECRET is required when PAYMENT_GATEWAY=mock');
+      }
+      return new MockGateway(payments.mockSecret, payments.returnBaseUrl);
     },
   };
 }

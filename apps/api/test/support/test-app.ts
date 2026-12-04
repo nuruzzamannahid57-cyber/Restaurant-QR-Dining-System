@@ -28,6 +28,10 @@ export async function createTestApp(
   settings: Partial<SettingsRow> = {},
   options: { listen?: boolean } = {},
 ): Promise<TestContext> {
+  // The gateway is never defaulted by the application (see env.schema.ts); the
+  // test harness therefore has to ask for the mock by name and supply a secret.
+  process.env.PAYMENT_GATEWAY ??= 'mock';
+  process.env.MOCK_GATEWAY_SECRET ??= '4f8b2c9d1e6a7b30c5d9e2f7a1b4c806d3e7f2a9b5c1d8e4';
   // DiscoveryModule is added here, not to AppModule: only the authorization-
   // matrix test needs to enumerate controllers.
   const moduleRef = await Test.createTestingModule({

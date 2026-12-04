@@ -90,6 +90,8 @@ export const ERROR_CODES = {
   PAYMENT_METHOD_UNAVAILABLE: { status: 409, title: 'Conflict' },
   PAYMENT_AMOUNT_MISMATCH: { status: 422, title: 'Validation Failed' },
   PAYMENT_CURRENCY_MISMATCH: { status: 422, title: 'Validation Failed' },
+  PAYMENT_REFERENCE_MISMATCH: { status: 422, title: 'Validation Failed' },
+  PAYMENT_GATEWAY_UNAVAILABLE: { status: 502, title: 'Bad Gateway' },
   PAYMENT_ALREADY_SETTLED: { status: 409, title: 'Conflict' },
   PAYMENT_EXPIRED: { status: 409, title: 'Conflict' },
   PAYMENT_NOT_PENDING: { status: 409, title: 'Conflict' },

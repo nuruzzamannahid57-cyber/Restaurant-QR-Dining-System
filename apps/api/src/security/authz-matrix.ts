@@ -399,6 +399,13 @@ export const AUTHORIZATION_MATRIX: readonly RouteRule[] = [
     rateLimit: 'guest.payment_get',
   },
   {
+    method: 'GET',
+    path: '/payments/returns/:provider',
+    access: 'public',
+    roles: [],
+    rateLimit: 'guest.payment_return',
+  },
+  {
     method: 'POST',
     path: '/payments/webhooks/:provider',
     access: 'public',

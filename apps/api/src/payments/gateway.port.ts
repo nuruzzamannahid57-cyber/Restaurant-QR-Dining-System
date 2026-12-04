@@ -39,6 +39,30 @@ export interface VerifiedTransaction {
   readonly raw: unknown;
 }
 
+/**
+ * What the gateway is asked to confirm.
+ *
+ * `valId` is SSLCommerz's validation handle and `reference` is our own `tran_id`.
+ * They are different identifiers: the validation API is keyed by `val_id`, while
+ * the redirect-return fallback is keyed by `tran_id`. Mixing them up means either
+ * a failed production webhook or — worse — validating the wrong transaction.
+ */
+export interface TransactionLookup {
+  readonly reference: string;
+  readonly valId?: string | null;
+}
+
+/** A lookup that came back for a different transaction than the one we asked about. */
+export class GatewayLookupError extends Error {
+  constructor(
+    readonly code: 'REFERENCE_MISMATCH' | 'LOOKUP_FAILED',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'GatewayLookupError';
+  }
+}
+
 export interface WebhookRequest {
   readonly rawBody: Buffer;
   readonly contentType: string | undefined;
@@ -57,7 +81,7 @@ export interface PaymentGatewayPort {
   externalEventId(fields: Readonly<Record<string, string>>): string | null;
   /** Provider reference that identifies the payment we asked for. */
   providerReference(fields: Readonly<Record<string, string>>): string | null;
-  fetchTransaction(providerReference: string): Promise<VerifiedTransaction>;
+  fetchTransaction(lookup: TransactionLookup): Promise<VerifiedTransaction>;
 }
 
 export const PAYMENT_GATEWAY = Symbol('PAYMENT_GATEWAY');

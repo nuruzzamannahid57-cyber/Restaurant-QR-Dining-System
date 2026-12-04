@@ -1,7 +1,13 @@
+import { MockGateway } from '../payments/mock.gateway';
 import { ConfigValidationError, inspectSecret, loadConfig } from './env.schema';
 
 const STRONG_JWT = 'a-strong-signing-key-0123456789-abcdefghijklmnop';
 const STRONG_MFA_KEY = Buffer.from('0123456789abcdef0123456789abcdef', 'utf8').toString('base64');
+const STRONG_MOCK_SECRET = 'f3a9c1e7b5d20846ac91fe3b7d5c2a08e6b4d1f9a7c3e5b8';
+const SSLCOMMERZ_CREDENTIALS = {
+  SSLCOMMERZ_STORE_ID: 'bhojonlive',
+  SSLCOMMERZ_STORE_PASSWORD: 'live-store-password-9d2f',
+};
 
 function env(overrides: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
   return {
@@ -9,6 +15,8 @@ function env(overrides: Record<string, string | undefined> = {}): NodeJS.Process
     JWT_SECRET: STRONG_JWT,
     MFA_ENCRYPTION_KEY: STRONG_MFA_KEY,
     DATABASE_URL: 'postgresql://user:pass@localhost:5432/db',
+    PAYMENT_GATEWAY: 'mock',
+    MOCK_GATEWAY_SECRET: STRONG_MOCK_SECRET,
     ...overrides,
   } as NodeJS.ProcessEnv;
 }
@@ -22,6 +30,95 @@ function problemsFor(overrides: Record<string, string | undefined>): string[] {
   }
   return [];
 }
+
+function productionEnv(overrides: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return env({
+    NODE_ENV: 'production',
+    CORS_ORIGINS: 'https://app.bhojondine.com',
+    PAYMENT_RETURN_BASE_URL: 'https://api.bhojondine.com',
+    MOCK_GATEWAY_SECRET: undefined,
+    PAYMENT_GATEWAY: 'sslcommerz',
+    SSLCOMMERZ_SANDBOX: 'false',
+    ...SSLCOMMERZ_CREDENTIALS,
+    ...overrides,
+  });
+}
+
+function problemsOf(config: NodeJS.ProcessEnv): string[] {
+  try {
+    loadConfig(config);
+  } catch (error) {
+    if (error instanceof ConfigValidationError) return [...error.problems];
+    throw error;
+  }
+  return [];
+}
+
+describe('payment gateway configuration fails closed (B5)', () => {
+  it('accepts a production SSLCommerz deployment', () => {
+    const config = loadConfig(productionEnv());
+    expect(config.payments.gateway).toBe('sslcommerz');
+    expect(config.payments.sslcommerz?.sandbox).toBe(false);
+    expect(config.payments.mockSecret).toBeNull();
+  });
+
+  it('refuses to boot in production without PAYMENT_GATEWAY', () => {
+    expect(problemsOf(productionEnv({ PAYMENT_GATEWAY: undefined })).join('\n')).toContain(
+      'PAYMENT_GATEWAY is required',
+    );
+  });
+
+  it('refuses a typo in PAYMENT_GATEWAY rather than falling back to a default', () => {
+    const problems = problemsOf(productionEnv({ PAYMENT_GATEWAY: 'sslcomerz' })).join('\n');
+    expect(problems).toContain('PAYMENT_GATEWAY');
+  });
+
+  it('refuses the mock gateway in production, and its secret', () => {
+    expect(problemsOf(productionEnv({ PAYMENT_GATEWAY: 'mock' })).join('\n')).toContain(
+      'cannot be used in production',
+    );
+    expect(
+      problemsOf(productionEnv({ MOCK_GATEWAY_SECRET: STRONG_MOCK_SECRET })).join('\n'),
+    ).toContain('must not be set in production');
+  });
+
+  it('refuses production SSLCommerz without credentials or with sandbox left on', () => {
+    const missing = problemsOf(
+      productionEnv({ SSLCOMMERZ_STORE_ID: undefined, SSLCOMMERZ_STORE_PASSWORD: undefined }),
+    ).join('\n');
+    expect(missing).toContain('SSLCOMMERZ_STORE_ID is required');
+    expect(missing).toContain('SSLCOMMERZ_STORE_PASSWORD is required');
+    expect(problemsOf(productionEnv({ SSLCOMMERZ_SANDBOX: undefined })).join('\n')).toContain(
+      'SSLCOMMERZ_SANDBOX must be explicitly false',
+    );
+  });
+
+  it('requires a secret of its own for the dev/test mock, and rejects the retired default', () => {
+    expect(problemsOf(env({ MOCK_GATEWAY_SECRET: undefined })).join('\n')).toContain(
+      'MOCK_GATEWAY_SECRET is required',
+    );
+    expect(
+      problemsOf(env({ MOCK_GATEWAY_SECRET: 'mock-gateway-secret-for-tests' })).join('\n'),
+    ).toContain('retired built-in default');
+  });
+
+  it('the mock gateway refuses construction in production or with the retired secret', () => {
+    const previous = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      expect(() => new MockGateway(STRONG_MOCK_SECRET, 'http://localhost:3000')).toThrow(
+        'cannot be constructed in production',
+      );
+    } finally {
+      process.env.NODE_ENV = previous;
+    }
+    expect(() => new MockGateway(STRONG_MOCK_SECRET, 'http://localhost:3000')).not.toThrow();
+    expect(() => new MockGateway('', 'http://localhost:3000')).toThrow('requires a secret');
+    expect(() => new MockGateway('mock-gateway-secret-for-tests', 'http://localhost:3000')).toThrow(
+      'retired default',
+    );
+  });
+});
 
 describe('environment validation (fail fast, never echo values)', () => {
   it('accepts a complete environment and applies documented defaults', () => {

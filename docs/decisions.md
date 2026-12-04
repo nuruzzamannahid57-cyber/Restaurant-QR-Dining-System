@@ -359,3 +359,56 @@ shipping a migration nobody executed means the first `migrate deploy` on a real 
 
 **Where:** `apps/api/prisma/migrations/0001_init/migration.sql`, `.github/workflows/ci.yml` (`database` job),
 `docker-compose.yml` (`migrate` service), `docs/deployment.md` §9.
+
+## D-34 — The payment gateway is chosen by validated configuration, never by a default
+
+**Context:** the first cut of the payments module read `process.env` inside a provider factory, fell back to the mock
+gateway, and shipped `mock-gateway-secret-for-tests` as its HMAC key. A production deployment with a missing
+`PAYMENT_GATEWAY` would therefore have taken money through an in-memory ledger that anybody can forge a webhook for —
+the failure mode would have been silent, and only visible in the settlement report.
+
+**Decision:**
+
+- `PAYMENT_GATEWAY`, `MOCK_GATEWAY_SECRET`, `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, `SSLCOMMERZ_SANDBOX`
+  and `PAYMENT_RETURN_BASE_URL` are part of the validated environment schema, and the resolved values arrive through
+  `AppConfigService.payments` — no other code reads them.
+- There is **no default**. A missing or misspelled `PAYMENT_GATEWAY` stops the boot with a list of variable names.
+- In production the value must be `sslcommerz`; the store ID and password must be present, `SSLCOMMERZ_SANDBOX` must be
+  explicitly `false`, and a `MOCK_GATEWAY_SECRET` in the environment is itself a boot error.
+- Outside production the mock is available only when asked for by name, with a secret from the environment that passes
+  the same entropy checks as other secrets. `RETIRED_MOCK_SECRET` (the value that shipped in git history) is refused by
+  the schema _and_ by the gateway constructor, and the constructor also refuses to run under `NODE_ENV=production`, so
+  there is no path — config, DI, or a stray `new MockGateway()` — that reaches the mock in production.
+- The mock signs webhooks with HMAC-SHA256 over the raw bytes, so the same code path is exercised in tests.
+
+**Trade-off:** a fresh checkout will not boot without `PAYMENT_GATEWAY` and a mock secret. That is the point: the
+alternative is a default that is wrong in the one environment where it matters. `.env.example` and
+`docker-compose.yml` show the two legal settings, and compose refuses to start without `MOCK_GATEWAY_SECRET`.
+
+**Where:** `apps/api/src/config/env.schema.ts` (`validatePayments`), `apps/api/src/payments/payments.module.ts`,
+`apps/api/src/payments/mock.gateway.ts`, `apps/api/test/payments.e2e-spec.ts` (`PAY-11`, `PAY-12`),
+`apps/api/src/config/env.schema.spec.ts`.
+
+## D-35 — `val_id` validates, `tran_id` identifies: the SSLCommerz webhook contract
+
+**Context:** an SSLCommerz IPN carries both `val_id` (the validation handle) and `tran_id` (our own reference). The
+validation API is keyed by `val_id`; the merchant transaction-ID API is keyed by `tran_id`. Using one where the other
+belongs either fails every real webhook or, worse, validates a transaction that is not the one we are settling.
+
+**Decision:**
+
+- `PaymentGatewayPort.fetchTransaction` takes `{ reference, valId }`. With a `valId` (webhook) the adapter calls
+  `validationserverAPI.php?val_id=…`; without one (redirect return) it calls `merchantTransIDvalidationAPI.php?tran_id=…`
+  and reads the matching entry out of the `element` list.
+- Either way the returned `tran_id` must equal the reference we hold, or the adapter raises `REFERENCE_MISMATCH` and the
+  service answers 422 without touching the bill.
+- The amount and currency always come from the gateway's answer, never from the posted fields — the signature proves the
+  post came from SSLCommerz, not that its numbers are ours.
+- The redirect-return route (`GET /payments/returns/:provider?tran_id=…`) settles only after the same confirmation, and
+  is idempotent, so a guest refreshing the page cannot double-credit a bill.
+- The adapter is tested against recorded fixtures of the documented sandbox IPN and both validation responses
+  (`apps/api/test/fixtures/sslcommerz/`), and `docs/payments-sandbox.md` is the manual walkthrough that keeps those
+  fixtures honest.
+
+**Where:** `apps/api/src/payments/sslcommerz.gateway.ts`, `apps/api/src/payments/gateway.port.ts`,
+`apps/api/src/payments/payments.service.ts`, `apps/api/test/fixtures/sslcommerz/`, `docs/payments-sandbox.md`.

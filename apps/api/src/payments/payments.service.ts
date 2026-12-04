@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { PaymentMethod, fromPaisa, toPaisa } from '@qrdining/shared';
 import { AuditService } from '../audit/audit.service';
 import { BillingService } from '../billing/billing.service';
+import { AppConfigService } from '../config/config.module';
 import { splitEqually } from '../billing/bill.math';
 import { ApiError } from '../common/problem';
 import { DB } from '../database/database.module';
@@ -9,8 +10,13 @@ import { Db } from '../database/db.port';
 import { BillRow, PaymentRow } from '../database/billing.types';
 import { AdminActor } from '../floor/tables.service';
 import { RealtimeBus, STAFF_ROOM, tableRoom } from '../realtime/realtime.bus';
-import { createHash } from 'node:crypto';
-import { PAYMENT_GATEWAY, PaymentGatewayPort, WebhookRequest } from './gateway.port';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  GatewayLookupError,
+  PAYMENT_GATEWAY,
+  PaymentGatewayPort,
+  WebhookRequest,
+} from './gateway.port';
 
 const PAYMENT_WINDOW_MINUTES = 15;
 const FRAUD_WINDOW_MINUTES = 10;
@@ -53,6 +59,7 @@ export class PaymentsService {
     @Inject(DB) private readonly db: Db,
     @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGatewayPort,
     private readonly billing: BillingService,
+    private readonly config: AppConfigService,
     private readonly audit: AuditService,
     private readonly bus: RealtimeBus,
   ) {}
@@ -100,7 +107,9 @@ export class PaymentsService {
     const cash = body.method === 'CASH';
     const now = new Date();
     const expiresAt = new Date(now.getTime() + PAYMENT_WINDOW_MINUTES * 60_000);
-    const providerReference = `qrd_${bill.id.slice(0, 8)}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    // Unguessable: a reference is visible to the guest in the redirect URL and to
+    // anyone who reads a gateway dashboard, so it must not be predictable.
+    const providerReference = `qrd_${bill.id.slice(0, 8)}_${Date.now().toString(36)}_${randomBytes(9).toString('hex')}`;
 
     const payment = await this.db.payments.create({
       billId: bill.id,
@@ -139,9 +148,16 @@ export class PaymentsService {
         amount,
         currency: 'BDT',
         description: `Table ${tableId.slice(0, 8)} bill`,
-        returnUrl: options.returnUrl ?? 'https://app.bhojondine.com/pay/return',
-        failUrl: options.failUrl ?? 'https://app.bhojondine.com/pay/fail',
-        cancelUrl: options.cancelUrl ?? 'https://app.bhojondine.com/pay/cancel',
+        // The provider's redirect comes back to our own return route, which
+        // re-confirms the transaction by tran_id before anything is settled.
+        returnUrl:
+          options.returnUrl ??
+          `${this.config.all.payments.returnBaseUrl}/payments/returns/${this.gateway.provider.toLowerCase()}`,
+        failUrl:
+          options.failUrl ?? `${this.config.all.payments.returnBaseUrl}/payments/returns/failed`,
+        cancelUrl:
+          options.cancelUrl ??
+          `${this.config.all.payments.returnBaseUrl}/payments/returns/cancelled`,
       });
       redirectUrl = checkout.redirectUrl;
     } else {
@@ -246,7 +262,10 @@ export class PaymentsService {
     if (!payment) throw new ApiError('PAYMENT_NOT_FOUND', 'No payment matches that reference.');
     if (payment.status === 'SUCCESS') return { ok: true, replayed: false, settled: false };
 
-    const transaction = await this.gateway.fetchTransaction(reference);
+    const transaction = await this.confirmWithGateway({
+      reference,
+      valId: request.fields.val_id ?? null,
+    });
 
     const amountMatches = toPaisa(transaction.amount) === toPaisa(payment.amount);
     const currencyMatches = transaction.currency === payment.currency;
@@ -276,8 +295,105 @@ export class PaymentsService {
       );
     }
 
+    const settled = await this.applyTransaction(payment, transaction);
+
+    const event = await this.db.webhookEvents.byEvent(this.gateway.provider, externalEventId);
+    if (event) await this.db.webhookEvents.markProcessed(event.id, new Date());
+
+    if (settled) {
+      const refreshed = (await this.db.payments.byId(payment.id)) as PaymentRow;
+      this.bus.publish({
+        room: STAFF_ROOM,
+        event: 'payment.settled',
+        payload: { paymentId: payment.id, billId: payment.billId, amount: refreshed.amount },
+      });
+    }
+
+    return { ok: true, replayed: false, settled };
+  }
+
+  /**
+   * The redirect-return path: the guest's browser comes back from the hosted
+   * checkout without an IPN having arrived yet. There is no `val_id` here, so the
+   * gateway is queried by `tran_id`; settlement still depends on the gateway's own
+   * answer, never on the query string.
+   */
+  async settleFromReturn(tranId: string): Promise<{ ok: true; settled: boolean; status: string }> {
+    const payment = await this.findByReference(tranId);
+    if (!payment) throw new ApiError('PAYMENT_NOT_FOUND', 'No payment matches that reference.');
+    if (payment.status === 'SUCCESS') return { ok: true, settled: false, status: payment.status };
+
+    const transaction = await this.confirmWithGateway({ reference: tranId, valId: null });
+    const settled = await this.applyTransaction(payment, transaction);
+    const refreshed = (await this.db.payments.byId(payment.id)) as PaymentRow;
+    return { ok: true, settled, status: refreshed.status };
+  }
+
+  // ── helpers ───────────────────────────────────────────────────────────
+
+  /** A gateway answer, or a typed refusal — never a silent "assume paid". */
+  private async confirmWithGateway(lookup: { reference: string; valId: string | null }) {
+    try {
+      return await this.gateway.fetchTransaction(lookup);
+    } catch (error) {
+      if (error instanceof GatewayLookupError) {
+        this.logger.warn(`gateway lookup refused: ${error.code}`);
+        throw new ApiError(
+          error.code === 'REFERENCE_MISMATCH' ? 'PAYMENT_REFERENCE_MISMATCH' : 'PAYMENT_NOT_FOUND',
+          'The gateway could not confirm this transaction.',
+        );
+      }
+      throw new ApiError('PAYMENT_GATEWAY_UNAVAILABLE', 'The payment gateway did not respond.');
+    }
+  }
+
+  /**
+   * Applies a confirmed transaction to the payment and the bill. Idempotent by
+   * construction: a payment already SUCCESS is left alone, so a replay, a raced
+   * webhook and a redirect-return can all arrive in any order.
+   */
+  private async applyTransaction(
+    payment: PaymentRow,
+    transaction: {
+      transactionId: string;
+      amount: string;
+      currency: string;
+      status: 'SUCCESS' | 'FAILED' | 'PENDING';
+      raw: unknown;
+    },
+  ): Promise<boolean> {
+    const current = (await this.db.payments.byId(payment.id)) as PaymentRow;
+    if (current.status === 'SUCCESS') return false;
+
+    const amountMatches = toPaisa(transaction.amount) === toPaisa(current.amount);
+    const currencyMatches = transaction.currency === current.currency;
+
+    if (!amountMatches || !currencyMatches) {
+      await this.db.payments.update(current.id, {
+        status: 'FAILED',
+        failureReason: amountMatches ? 'currency mismatch' : 'amount mismatch',
+        gatewayAmount: transaction.amount,
+        gatewayCurrency: transaction.currency,
+        amountMatches,
+        gatewayTransactionId: transaction.transactionId,
+        gatewayPayload: transaction.raw,
+      });
+      await this.audit.record({
+        action: 'payment.mismatch',
+        entity: 'Payment',
+        entityId: current.id,
+        before: { amount: current.amount, currency: current.currency },
+        after: { amount: transaction.amount, currency: transaction.currency },
+      });
+      this.logger.warn(`payment ${current.id} rejected: gateway reported a different amount`);
+      throw new ApiError(
+        amountMatches ? 'PAYMENT_CURRENCY_MISMATCH' : 'PAYMENT_AMOUNT_MISMATCH',
+        'The gateway reported a different amount than the bill.',
+      );
+    }
+
     if (transaction.status !== 'SUCCESS') {
-      await this.db.payments.update(payment.id, {
+      await this.db.payments.update(current.id, {
         status: transaction.status === 'PENDING' ? 'PENDING' : 'FAILED',
         gatewayTransactionId: transaction.transactionId,
         gatewayAmount: transaction.amount,
@@ -286,10 +402,10 @@ export class PaymentsService {
         gatewayPayload: transaction.raw,
         failureReason: transaction.status === 'FAILED' ? 'gateway reported failure' : null,
       });
-      return { ok: true, replayed: false, settled: false };
+      return false;
     }
 
-    const settled = await this.db.payments.update(payment.id, {
+    const settled = await this.db.payments.update(current.id, {
       status: 'SUCCESS',
       gatewayTransactionId: transaction.transactionId,
       gatewayAmount: transaction.amount,
@@ -300,26 +416,15 @@ export class PaymentsService {
     });
     await this.settleBill(settled);
 
-    const event = await this.db.webhookEvents.byEvent(this.gateway.provider, externalEventId);
-    if (event) await this.db.webhookEvents.markProcessed(event.id, new Date());
-
     await this.audit.record({
       action: 'payment.settled',
       entity: 'Payment',
       entityId: settled.id,
       after: { status: 'SUCCESS', amount: settled.amount },
-      metadata: { reference, gateway: this.gateway.provider },
+      metadata: { gateway: this.gateway.provider },
     });
-    this.bus.publish({
-      room: STAFF_ROOM,
-      event: 'payment.settled',
-      payload: { paymentId: settled.id, billId: settled.billId, amount: settled.amount },
-    });
-
-    return { ok: true, replayed: false, settled: true };
+    return true;
   }
-
-  // ── helpers ───────────────────────────────────────────────────────────
 
   private async findByReference(reference: string): Promise<PaymentRow | null> {
     return this.db.payments.byGatewayReference(reference);

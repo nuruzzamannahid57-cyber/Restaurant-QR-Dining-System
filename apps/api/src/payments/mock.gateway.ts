@@ -1,9 +1,12 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { PaymentMethod } from '@qrdining/shared';
+import { RETIRED_MOCK_SECRET } from '../config/env.schema';
 import {
   CheckoutInput,
   CheckoutResult,
+  GatewayLookupError,
   PaymentGatewayPort,
+  TransactionLookup,
   VerifiedTransaction,
   WebhookRequest,
 } from './gateway.port';
@@ -23,7 +26,20 @@ export class MockGateway implements PaymentGatewayPort {
   constructor(
     private readonly secret: string,
     private readonly publicBaseUrl: string,
-  ) {}
+  ) {
+    // Three independent refusals: the mock is a development tool, it cannot exist
+    // without a secret of its own, and the secret that shipped in git history is
+    // treated as public knowledge.
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('the mock payment gateway cannot be constructed in production');
+    }
+    if (!secret) {
+      throw new Error('the mock payment gateway requires a secret (MOCK_GATEWAY_SECRET)');
+    }
+    if (secret === RETIRED_MOCK_SECRET) {
+      throw new Error('refusing the retired default mock gateway secret; set MOCK_GATEWAY_SECRET');
+    }
+  }
 
   available(method: PaymentMethod): boolean {
     return method !== 'CASH';
@@ -63,9 +79,11 @@ export class MockGateway implements PaymentGatewayPort {
     return fields.reference ?? null;
   }
 
-  async fetchTransaction(providerReference: string): Promise<VerifiedTransaction> {
-    const entry = this.ledger.get(providerReference);
-    if (!entry) throw new Error(`unknown mock reference ${providerReference}`);
+  async fetchTransaction(lookup: TransactionLookup): Promise<VerifiedTransaction> {
+    // The mock has no separate val_id: its reference is both handles.
+    const entry = this.ledger.get(lookup.reference);
+    if (!entry)
+      throw new GatewayLookupError('LOOKUP_FAILED', `unknown mock reference ${lookup.reference}`);
     return entry;
   }
 

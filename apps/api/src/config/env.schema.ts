@@ -8,6 +8,30 @@ import { z } from 'zod';
 
 export type NodeEnv = 'development' | 'test' | 'production';
 export type PersistenceDriver = 'prisma' | 'memory';
+export type PaymentGatewayKind = 'mock' | 'sslcommerz';
+
+/**
+ * The development default that shipped before the gateway became configurable.
+ * It is published in git history, so any deployment that still uses it can be
+ * forged against: it is refused at boot *and* the mock gateway refuses to be
+ * constructed with it (B5).
+ */
+export const RETIRED_MOCK_SECRET = 'mock-gateway-secret-for-tests';
+
+export interface SslcommerzConfig {
+  readonly storeId: string;
+  readonly storePassword: string;
+  readonly sandbox: boolean;
+}
+
+export interface PaymentsConfig {
+  readonly gateway: PaymentGatewayKind;
+  /** Present only for the mock gateway; never in production. */
+  readonly mockSecret: string | null;
+  /** Present only when the SSLCommerz adapter is selected. */
+  readonly sslcommerz: SslcommerzConfig | null;
+  readonly returnBaseUrl: string;
+}
 
 export interface AppConfig {
   readonly nodeEnv: NodeEnv;
@@ -38,6 +62,7 @@ export interface AppConfig {
   readonly maxBodyBytes: number;
   readonly totpIssuer: string;
   readonly adminIpAllowlistEnabled: boolean;
+  readonly payments: PaymentsConfig;
 }
 
 export class ConfigValidationError extends Error {
@@ -168,9 +193,116 @@ const envSchema = z.object({
   MAX_REQUEST_BODY_BYTES: intFromEnv(1_048_576, 1024, 10_485_760),
   TOTP_ISSUER: z.string().default('BhojonDine'),
   ADMIN_IP_ALLOWLIST_ENABLED: booleanish(false),
+  // Payments. There is deliberately no default gateway: choosing one silently is
+  // how a production deployment ends up pointing at a mock.
+  PAYMENT_GATEWAY: z.enum(['mock', 'sslcommerz']).optional(),
+  MOCK_GATEWAY_SECRET: z.string().optional(),
+  SSLCOMMERZ_STORE_ID: z.string().optional(),
+  SSLCOMMERZ_STORE_PASSWORD: z.string().optional(),
+  SSLCOMMERZ_SANDBOX: booleanish(undefined),
+  PAYMENT_RETURN_BASE_URL: z.string().optional(),
 });
 
 const MIN_PRODUCTION_ARGON2_MEMORY_KIB = 47_104; // OWASP floor for argon2id (46 MiB)
+
+/**
+ * Payment configuration, fail closed.
+ *
+ * The gateway is never guessed: production must name SSLCommerz and carry live
+ * credentials, and the mock (with its HMAC secret) must not be constructible at
+ * all. In development and test the mock is allowed only when it is asked for by
+ * name *and* given a secret from the environment — the retired default in git
+ * history is rejected explicitly, not merely by the placeholder heuristic.
+ */
+function validatePayments(
+  e: {
+    PAYMENT_GATEWAY?: PaymentGatewayKind;
+    MOCK_GATEWAY_SECRET?: string;
+    SSLCOMMERZ_STORE_ID?: string;
+    SSLCOMMERZ_STORE_PASSWORD?: string;
+    SSLCOMMERZ_SANDBOX?: boolean;
+    PAYMENT_RETURN_BASE_URL?: string;
+  },
+  isProduction: boolean,
+  problems: string[],
+): PaymentsConfig {
+  const gateway = e.PAYMENT_GATEWAY;
+
+  if (!gateway) {
+    problems.push(
+      'PAYMENT_GATEWAY is required: "sslcommerz" in production, "mock" in development and test',
+    );
+  }
+
+  if (isProduction) {
+    if (gateway && gateway !== 'sslcommerz') {
+      problems.push(
+        `PAYMENT_GATEWAY=${gateway} cannot be used in production: only "sslcommerz" is accepted`,
+      );
+    }
+    if (e.MOCK_GATEWAY_SECRET) {
+      problems.push(
+        'MOCK_GATEWAY_SECRET must not be set in production: the mock gateway is not constructible',
+      );
+    }
+    if (!e.SSLCOMMERZ_STORE_ID) {
+      problems.push('SSLCOMMERZ_STORE_ID is required in production');
+    }
+    if (!e.SSLCOMMERZ_STORE_PASSWORD) {
+      problems.push('SSLCOMMERZ_STORE_PASSWORD is required in production');
+    } else if (e.SSLCOMMERZ_STORE_PASSWORD.length < 16) {
+      problems.push('SSLCOMMERZ_STORE_PASSWORD must be at least 16 characters');
+    }
+    if (e.SSLCOMMERZ_SANDBOX !== false) {
+      problems.push('SSLCOMMERZ_SANDBOX must be explicitly false in production');
+    }
+    if (!e.PAYMENT_RETURN_BASE_URL) {
+      problems.push('PAYMENT_RETURN_BASE_URL is required in production (public HTTPS origin)');
+    }
+  }
+
+  if (!isProduction && e.PAYMENT_RETURN_BASE_URL) {
+    if (!/^https?:\/\/[A-Za-z0-9.:-]+$/.test(e.PAYMENT_RETURN_BASE_URL)) {
+      problems.push('PAYMENT_RETURN_BASE_URL must be an http(s) origin');
+    }
+  }
+
+  if (gateway === 'mock') {
+    if (!e.MOCK_GATEWAY_SECRET) {
+      problems.push('MOCK_GATEWAY_SECRET is required when PAYMENT_GATEWAY=mock');
+    } else if (e.MOCK_GATEWAY_SECRET === RETIRED_MOCK_SECRET) {
+      problems.push(
+        `MOCK_GATEWAY_SECRET is the retired built-in default; generate a new one (openssl rand -hex 32)`,
+      );
+    } else {
+      problems.push(...inspectSecret('MOCK_GATEWAY_SECRET', e.MOCK_GATEWAY_SECRET));
+    }
+  }
+
+  if (gateway === 'sslcommerz') {
+    if (!e.SSLCOMMERZ_STORE_ID)
+      problems.push('SSLCOMMERZ_STORE_ID is required when PAYMENT_GATEWAY=sslcommerz');
+    if (!e.SSLCOMMERZ_STORE_PASSWORD) {
+      problems.push('SSLCOMMERZ_STORE_PASSWORD is required when PAYMENT_GATEWAY=sslcommerz');
+    }
+  }
+
+  const sslcommerz =
+    gateway === 'sslcommerz'
+      ? {
+          storeId: e.SSLCOMMERZ_STORE_ID ?? '',
+          storePassword: e.SSLCOMMERZ_STORE_PASSWORD ?? '',
+          sandbox: e.SSLCOMMERZ_SANDBOX ?? !isProduction,
+        }
+      : null;
+
+  return {
+    gateway: gateway ?? 'mock',
+    mockSecret: gateway === 'mock' ? (e.MOCK_GATEWAY_SECRET ?? null) : null,
+    sslcommerz,
+    returnBaseUrl: e.PAYMENT_RETURN_BASE_URL ?? 'http://localhost:3000',
+  };
+}
 
 function decodeKey(raw: string, problems: string[]): Buffer {
   const candidates: Buffer[] = [];
@@ -258,6 +390,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 
   const cookieSecure = e.COOKIE_SECURE ?? isProduction;
 
+  const payments = validatePayments(e, isProduction, problems);
+
   if (problems.length > 0) throw new ConfigValidationError(problems);
 
   return Object.freeze({
@@ -289,5 +423,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     maxBodyBytes: e.MAX_REQUEST_BODY_BYTES,
     totpIssuer: e.TOTP_ISSUER,
     adminIpAllowlistEnabled: e.ADMIN_IP_ALLOWLIST_ENABLED ?? false,
+    payments,
   });
 }

@@ -66,6 +66,14 @@ services:
       # any file is stored or served.
       CLAMAV_HOST: clamav
       CLAMAV_PORT: '3310'
+      # Payments: the API has no default gateway and refuses to boot without one.
+      # Local development uses the mock, which requires a secret of its own.
+      PAYMENT_GATEWAY: ${PAYMENT_GATEWAY:-mock}
+      MOCK_GATEWAY_SECRET: ${MOCK_GATEWAY_SECRET:?set MOCK_GATEWAY_SECRET (openssl rand -hex 32)}
+      PAYMENT_RETURN_BASE_URL: ${PAYMENT_RETURN_BASE_URL:-http://localhost:3000}
+      SSLCOMMERZ_STORE_ID: ${SSLCOMMERZ_STORE_ID:-}
+      SSLCOMMERZ_STORE_PASSWORD: ${SSLCOMMERZ_STORE_PASSWORD:-}
+      SSLCOMMERZ_SANDBOX: ${SSLCOMMERZ_SANDBOX:-true}
       UPLOAD_DIR: /var/lib/qrdining/uploads
     ports:
       - '3000:3000'
