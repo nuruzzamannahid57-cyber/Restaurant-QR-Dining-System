@@ -1,0 +1,68 @@
+/**
+ * Error catalogue shared by the API (to emit RFC 9457 problem documents) and the
+ * web app (to render the right copy). Every API error response carries a stable
+ * machine `code`; clients branch on the code, never on the prose.
+ *
+ * `status` is the HTTP status the API must use for that code. The runtime asserts
+ * the two agree, so a controller cannot return 400 for a `code` the spec maps to 403.
+ */
+export interface ErrorDefinition {
+  readonly status: number;
+  readonly title: string;
+}
+
+export const ERROR_CODES = {
+  // ── transport / generic ────────────────────────────────────────────────
+  BAD_REQUEST: { status: 400, title: 'Bad Request' },
+  VALIDATION_FAILED: { status: 422, title: 'Validation Failed' },
+  UNAUTHORIZED: { status: 401, title: 'Unauthorized' },
+  FORBIDDEN: { status: 403, title: 'Forbidden' },
+  NOT_FOUND: { status: 404, title: 'Not Found' },
+  METHOD_NOT_ALLOWED: { status: 405, title: 'Method Not Allowed' },
+  CONFLICT: { status: 409, title: 'Conflict' },
+  PAYLOAD_TOO_LARGE: { status: 413, title: 'Payload Too Large' },
+  UNSUPPORTED_MEDIA_TYPE: { status: 415, title: 'Unsupported Media Type' },
+  RATE_LIMITED: { status: 429, title: 'Too Many Requests' },
+  INTERNAL_ERROR: { status: 500, title: 'Internal Server Error' },
+
+  // ── authentication ─────────────────────────────────────────────────────
+  INVALID_CREDENTIALS: { status: 401, title: 'Unauthorized' },
+  ACCOUNT_LOCKED: { status: 423, title: 'Locked' },
+  ACCOUNT_INACTIVE: { status: 401, title: 'Unauthorized' },
+  TOKEN_EXPIRED: { status: 401, title: 'Unauthorized' },
+  TOKEN_INVALID: { status: 401, title: 'Unauthorized' },
+  REFRESH_TOKEN_INVALID: { status: 401, title: 'Unauthorized' },
+  REFRESH_REUSE_DETECTED: { status: 401, title: 'Unauthorized' },
+  MFA_CHALLENGE_INVALID: { status: 401, title: 'Unauthorized' },
+  MFA_CODE_INVALID: { status: 401, title: 'Unauthorized' },
+  MFA_ALREADY_ENROLLED: { status: 409, title: 'Conflict' },
+  MFA_NOT_ENROLLED: { status: 409, title: 'Conflict' },
+  MFA_ENROLMENT_REQUIRED: { status: 403, title: 'Forbidden' },
+  RECOVERY_CODE_INVALID: { status: 401, title: 'Unauthorized' },
+  PASSWORD_POLICY_VIOLATION: { status: 422, title: 'Validation Failed' },
+  PASSWORD_BREACHED: { status: 422, title: 'Validation Failed' },
+  PASSWORD_REUSE_NOT_ALLOWED: { status: 422, title: 'Validation Failed' },
+  CSRF_TOKEN_INVALID: { status: 403, title: 'Forbidden' },
+  STEP_UP_REQUIRED: { status: 403, title: 'Forbidden' },
+  STEP_UP_INVALID: { status: 403, title: 'Forbidden' },
+  STEP_UP_PURPOSE_MISMATCH: { status: 403, title: 'Forbidden' },
+
+  // ── accounts & settings ────────────────────────────────────────────────
+  EMAIL_ALREADY_EXISTS: { status: 409, title: 'Conflict' },
+  LAST_ADMIN: { status: 409, title: 'Conflict' },
+  SELF_ACTION_FORBIDDEN: { status: 403, title: 'Forbidden' },
+  SETTINGS_INVALID: { status: 422, title: 'Validation Failed' },
+} as const satisfies Record<string, ErrorDefinition>;
+
+export type ErrorCode = keyof typeof ERROR_CODES;
+
+export function isErrorCode(value: unknown): value is ErrorCode {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(ERROR_CODES, value);
+}
+
+/** Base URI for problem `type` links (RFC 9457). Keep in sync with docs/openapi.yaml. */
+export const PROBLEM_TYPE_BASE = 'https://errors.bhojondine.com';
+
+export function problemType(code: ErrorCode): string {
+  return `${PROBLEM_TYPE_BASE}/${code.toLowerCase().replace(/_/g, '-')}`;
+}

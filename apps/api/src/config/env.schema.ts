@@ -1,0 +1,293 @@
+import { z } from 'zod';
+
+/**
+ * Environment contract. Every variable the API reads is declared here, so a
+ * missing or weak setting fails at boot with a list of variable *names* — never
+ * their values — instead of surfacing as a 500 in front of a customer.
+ */
+
+export type NodeEnv = 'development' | 'test' | 'production';
+export type PersistenceDriver = 'prisma' | 'memory';
+
+export interface AppConfig {
+  readonly nodeEnv: NodeEnv;
+  readonly isProduction: boolean;
+  readonly port: number;
+  readonly persistence: PersistenceDriver;
+  readonly databaseUrl: string | null;
+  readonly jwtSecret: string;
+  readonly mfaEncryptionKey: Buffer;
+  readonly accessTokenTtlSeconds: number;
+  readonly refreshTokenTtlSeconds: number;
+  readonly mfaChallengeTtlSeconds: number;
+  readonly stepUpTtlSeconds: number;
+  readonly cookieSecure: boolean;
+  readonly cookieSameSite: 'Strict' | 'Lax';
+  readonly corsOrigins: readonly string[];
+  readonly trustedProxyCidrs: readonly string[];
+  readonly trustedProxyHops: number;
+  readonly logLevel: string;
+  readonly hstsEnabled: boolean;
+  readonly breachCheckEnabled: boolean;
+  readonly argon2: {
+    readonly memoryCost: number;
+    readonly timeCost: number;
+    readonly parallelism: number;
+  };
+  readonly passwordMinLength: number;
+  readonly maxBodyBytes: number;
+  readonly totpIssuer: string;
+  readonly adminIpAllowlistEnabled: boolean;
+}
+
+export class ConfigValidationError extends Error {
+  constructor(readonly problems: readonly string[]) {
+    super(
+      `Refusing to start: invalid or missing configuration.\n  - ${problems.join('\n  - ')}\n` +
+        'See .env.example for the expected variables.',
+    );
+    this.name = 'ConfigValidationError';
+  }
+}
+
+const PLACEHOLDER_FRAGMENTS = [
+  'changeme',
+  'change-me',
+  'password',
+  'secret',
+  'example',
+  'placeholder',
+  'development-only',
+  'insecure',
+  'qwerty',
+  'letmein',
+  'admin123',
+  'your-',
+];
+
+function distinctCharacters(value: string): number {
+  return new Set(value).size;
+}
+
+/**
+ * Secrets do not need a composition policy; they need entropy and to not be the
+ * sample value from the README. Reject the obvious shapes early.
+ */
+export interface SecretRules {
+  readonly minLength?: number;
+  readonly checkPlaceholders?: boolean;
+}
+
+export function inspectSecret(
+  name: string,
+  value: string | undefined,
+  rules: SecretRules = {},
+): string[] {
+  const minLength = rules.minLength ?? 32;
+  if (!value) return [`${name} is required (min ${minLength} characters of random data)`];
+  const problems: string[] = [];
+  const lower = value.toLowerCase();
+  if (value.length < minLength) {
+    problems.push(`${name} must be at least ${minLength} characters (got ${value.length})`);
+  }
+  if (distinctCharacters(value) < 12) {
+    problems.push(`${name} looks like a repeated pattern; use a random value`);
+  }
+  if (rules.checkPlaceholders !== false) {
+    for (const fragment of PLACEHOLDER_FRAGMENTS) {
+      if (lower.includes(fragment)) {
+        problems.push(`${name} contains the placeholder fragment "${fragment}"`);
+        break;
+      }
+    }
+  }
+  return problems;
+}
+
+const csv = z
+  .string()
+  .optional()
+  .transform((value) =>
+    (value ?? '')
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0),
+  );
+
+const booleanish = (fallback?: boolean) =>
+  z
+    .string()
+    .optional()
+    .transform((value, ctx) => {
+      if (value === undefined || value === '') return fallback;
+      if (['1', 'true', 'yes', 'on'].includes(value.toLowerCase())) return true;
+      if (['0', 'false', 'no', 'off'].includes(value.toLowerCase())) return false;
+      ctx.addIssue({ code: 'custom', message: 'expected a boolean (true/false)' });
+      return z.NEVER;
+    });
+
+const intFromEnv = (fallback: number, min: number, max: number) =>
+  z
+    .string()
+    .optional()
+    .transform((value, ctx) => {
+      if (value === undefined || value === '') return fallback;
+      const parsed = Number(value);
+      if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+        ctx.addIssue({ code: 'custom', message: `expected an integer between ${min} and ${max}` });
+        return z.NEVER;
+      }
+      return parsed;
+    });
+
+const cidr = /^(?:\d{1,3}\.){3}\d{1,3}\/\d{1,2}$|^[0-9a-fA-F:]+\/\d{1,3}$/;
+
+const envSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: intFromEnv(3000, 1, 65535),
+  PERSISTENCE: z.enum(['prisma', 'memory']).optional(),
+  DATABASE_URL: z.string().optional(),
+  JWT_SECRET: z.string().optional(),
+  MFA_ENCRYPTION_KEY: z.string().optional(),
+  ACCESS_TOKEN_TTL_SECONDS: intFromEnv(600, 60, 3600),
+  REFRESH_TOKEN_TTL_DAYS: intFromEnv(7, 1, 30),
+  MFA_CHALLENGE_TTL_SECONDS: intFromEnv(300, 60, 900),
+  STEP_UP_TTL_SECONDS: intFromEnv(300, 60, 900),
+  COOKIE_SECURE: booleanish(undefined),
+  COOKIE_SAME_SITE: z.enum(['Strict', 'Lax']).default('Strict'),
+  CORS_ORIGINS: csv,
+  TRUSTED_PROXY_CIDRS: csv,
+  TRUSTED_PROXY_HOPS: intFromEnv(1, 0, 5),
+  LOG_LEVEL: z.enum(['silent', 'trace', 'debug', 'info', 'warn', 'error', 'fatal']).default('info'),
+  HSTS_ENABLED: booleanish(undefined),
+  BREACH_CHECK_ENABLED: booleanish(undefined),
+  ARGON2_MEMORY_KIB: intFromEnv(65536, 8192, 1048576),
+  ARGON2_TIME_COST: intFromEnv(3, 2, 10),
+  ARGON2_PARALLELISM: intFromEnv(1, 1, 8),
+  PASSWORD_MIN_LENGTH: intFromEnv(12, 12, 64),
+  MAX_REQUEST_BODY_BYTES: intFromEnv(1_048_576, 1024, 10_485_760),
+  TOTP_ISSUER: z.string().default('BhojonDine'),
+  ADMIN_IP_ALLOWLIST_ENABLED: booleanish(false),
+});
+
+const MIN_PRODUCTION_ARGON2_MEMORY_KIB = 47_104; // OWASP floor for argon2id (46 MiB)
+
+function decodeKey(raw: string, problems: string[]): Buffer {
+  const candidates: Buffer[] = [];
+  if (/^[0-9a-fA-F]{64}$/.test(raw)) candidates.push(Buffer.from(raw, 'hex'));
+  try {
+    const b64 = Buffer.from(raw, 'base64');
+    if (b64.length > 0) candidates.push(b64);
+  } catch {
+    /* ignore */
+  }
+  const key = candidates.find((candidate) => candidate.length === 32);
+  if (!key) {
+    problems.push(
+      'MFA_ENCRYPTION_KEY must be 32 bytes, base64 or hex encoded (openssl rand -base64 32)',
+    );
+    return Buffer.alloc(32);
+  }
+  return key;
+}
+
+/**
+ * Parse and validate the process environment. Pure: the same function is used by
+ * `main.ts`, by the tests that assert fail-fast behaviour, and by the seed script.
+ */
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  const parsed = envSchema.safeParse(env);
+  const problems: string[] = [];
+
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      const name = issue.path.join('.') || '(env)';
+      problems.push(`${name}: ${issue.message}`);
+    }
+    throw new ConfigValidationError(problems);
+  }
+  const e = parsed.data;
+  const isProduction = e.NODE_ENV === 'production';
+  const isTest = e.NODE_ENV === 'test';
+
+  const persistence: PersistenceDriver = e.PERSISTENCE ?? (isTest ? 'memory' : 'prisma');
+  if (isProduction && persistence === 'memory') {
+    problems.push('PERSISTENCE=memory is a test driver and cannot be used in production');
+  }
+  if (persistence === 'prisma' && !e.DATABASE_URL) {
+    problems.push('DATABASE_URL is required when PERSISTENCE=prisma');
+  }
+
+  problems.push(...inspectSecret('JWT_SECRET', e.JWT_SECRET));
+  // A base64 key is high-entropy by nature; only its shape needs checking.
+  problems.push(
+    ...inspectSecret('MFA_ENCRYPTION_KEY', e.MFA_ENCRYPTION_KEY, {
+      minLength: 32,
+      checkPlaceholders: false,
+    }),
+  );
+  if (e.JWT_SECRET && e.MFA_ENCRYPTION_KEY && e.JWT_SECRET === e.MFA_ENCRYPTION_KEY) {
+    problems.push('JWT_SECRET and MFA_ENCRYPTION_KEY must be different values');
+  }
+
+  const mfaEncryptionKey = e.MFA_ENCRYPTION_KEY
+    ? decodeKey(e.MFA_ENCRYPTION_KEY, problems)
+    : Buffer.alloc(32);
+
+  if (isProduction && e.ARGON2_MEMORY_KIB < MIN_PRODUCTION_ARGON2_MEMORY_KIB) {
+    problems.push(
+      `ARGON2_MEMORY_KIB must be at least ${MIN_PRODUCTION_ARGON2_MEMORY_KIB} in production`,
+    );
+  }
+  if (isProduction && e.ARGON2_TIME_COST < 3) {
+    problems.push('ARGON2_TIME_COST must be at least 3 in production');
+  }
+
+  for (const entry of e.TRUSTED_PROXY_CIDRS) {
+    if (!cidr.test(entry)) problems.push(`TRUSTED_PROXY_CIDRS: "${entry}" is not a CIDR block`);
+  }
+
+  if (isProduction && e.CORS_ORIGINS.length === 0) {
+    problems.push('CORS_ORIGINS must list the web origin(s) in production');
+  }
+  for (const origin of e.CORS_ORIGINS) {
+    if (!/^https?:\/\/[A-Za-z0-9.-]+(?::\d+)?$/.test(origin)) {
+      problems.push(`CORS_ORIGINS: "${origin}" is not an http(s) origin`);
+    }
+  }
+
+  const cookieSecure = e.COOKIE_SECURE ?? isProduction;
+
+  if (problems.length > 0) throw new ConfigValidationError(problems);
+
+  return Object.freeze({
+    nodeEnv: e.NODE_ENV,
+    isProduction,
+    port: e.PORT,
+    persistence,
+    databaseUrl: e.DATABASE_URL ?? null,
+    jwtSecret: e.JWT_SECRET as string,
+    mfaEncryptionKey,
+    accessTokenTtlSeconds: e.ACCESS_TOKEN_TTL_SECONDS,
+    refreshTokenTtlSeconds: e.REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60,
+    mfaChallengeTtlSeconds: e.MFA_CHALLENGE_TTL_SECONDS,
+    stepUpTtlSeconds: e.STEP_UP_TTL_SECONDS,
+    cookieSecure,
+    cookieSameSite: e.COOKIE_SAME_SITE,
+    corsOrigins: Object.freeze([...e.CORS_ORIGINS]),
+    trustedProxyCidrs: Object.freeze([...e.TRUSTED_PROXY_CIDRS]),
+    trustedProxyHops: e.TRUSTED_PROXY_HOPS,
+    logLevel: e.LOG_LEVEL,
+    hstsEnabled: e.HSTS_ENABLED ?? isProduction,
+    breachCheckEnabled: e.BREACH_CHECK_ENABLED ?? !isTest,
+    argon2: Object.freeze({
+      memoryCost: e.ARGON2_MEMORY_KIB,
+      timeCost: e.ARGON2_TIME_COST,
+      parallelism: e.ARGON2_PARALLELISM,
+    }),
+    passwordMinLength: e.PASSWORD_MIN_LENGTH,
+    maxBodyBytes: e.MAX_REQUEST_BODY_BYTES,
+    totpIssuer: e.TOTP_ISSUER,
+    adminIpAllowlistEnabled: e.ADMIN_IP_ALLOWLIST_ENABLED ?? false,
+  });
+}

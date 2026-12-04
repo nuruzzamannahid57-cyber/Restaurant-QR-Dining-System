@@ -1,0 +1,65 @@
+import { MiddlewareConsumer, Module, NestModule, Provider } from '@nestjs/common';
+import { APP_FILTER, APP_GUARD } from '@nestjs/core';
+import { AuditModule } from './audit/audit.module';
+import { AuthModule } from './auth/auth.module';
+import { AppConfigService, ConfigModule } from './config/config.module';
+import { ProblemFilter } from './common/problem.filter';
+import { DatabaseModule } from './database/database.module';
+import { HealthModule } from './health/health.module';
+import { LoggingModule, AppLogger } from './logging/logger.module';
+import { RequestLoggingMiddleware } from './logging/request-logging.middleware';
+import { MaintenanceService } from './maintenance/maintenance.service';
+import { RateLimitGuard } from './rate-limit/rate-limit.guard';
+import { RateLimitModule } from './rate-limit/rate-limit.module';
+import { CsrfGuard } from './security/csrf.guard';
+import { CsrfService } from './security/csrf.service';
+import { JwtAuthGuard } from './security/jwt-auth.guard';
+import { RolesGuard } from './security/roles.guard';
+import { StepUpGuard } from './security/step-up.guard';
+import { SettingsModule } from './settings/settings.module';
+import { TrafficModule } from './traffic/traffic.module';
+import { UsersModule } from './users/users.module';
+
+/**
+ * Guard order matters and is asserted by test/guard-order.spec.ts:
+ *   1. rate limit  — cheapest rejection, protects everything behind it
+ *   2. auth        — who is calling
+ *   3. CSRF        — did the browser really mean it
+ *   4. step-up     — is this particular action re-authorised
+ *   5. roles       — is this role allowed
+ */
+const globalGuards: Provider[] = [
+  { provide: APP_GUARD, useClass: RateLimitGuard },
+  { provide: APP_GUARD, useClass: JwtAuthGuard },
+  { provide: APP_GUARD, useClass: CsrfGuard },
+  { provide: APP_GUARD, useClass: StepUpGuard },
+  { provide: APP_GUARD, useClass: RolesGuard },
+];
+
+@Module({
+  imports: [
+    ConfigModule,
+    LoggingModule,
+    DatabaseModule,
+    TrafficModule,
+    RateLimitModule,
+    AuditModule,
+    HealthModule,
+    AuthModule,
+    UsersModule,
+    SettingsModule,
+  ],
+  providers: [
+    ...globalGuards,
+    { provide: APP_FILTER, useClass: ProblemFilter },
+    CsrfService,
+    MaintenanceService,
+  ],
+})
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(RequestLoggingMiddleware).forRoutes('*');
+  }
+}
+
+export { AppConfigService, AppLogger };

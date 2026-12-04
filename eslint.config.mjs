@@ -1,0 +1,93 @@
+import js from '@eslint/js';
+import tseslint from 'typescript-eslint';
+import prettier from 'eslint-config-prettier';
+import globals from 'globals';
+
+/**
+ * Lint rules that encode security decisions (ADR D-18, B1):
+ *  - no `eval`, `new Function` or dynamic `require` of user data
+ *  - no raw SQL escape hatches: Prisma's `$queryRawUnsafe`/`$executeRawUnsafe`
+ *  - no `child_process` outside the (nonexistent) build tooling
+ *  - no `dangerouslySetInnerHTML` in the web app (step 5) or here
+ *  - no floating promises in request handlers
+ */
+export default tseslint.config(
+  {
+    ignores: [
+      '**/dist/**',
+      '**/node_modules/**',
+      '**/coverage/**',
+      '**/*.config.js',
+      '**/*.config.mjs',
+      'apps/api/prisma/migrations/**',
+    ],
+  },
+  js.configs.recommended,
+  ...tseslint.configs.recommended,
+  {
+    files: ['**/*.ts'],
+    languageOptions: {
+      globals: { ...globals.node, ...globals.jest },
+      parserOptions: { ecmaVersion: 2023, sourceType: 'module' },
+    },
+    rules: {
+      'no-console': ['error', { allow: ['error', 'warn'] }],
+      'no-eval': 'error',
+      'no-implied-eval': 'error',
+      'no-new-func': 'error',
+      'no-var': 'error',
+      eqeqeq: ['error', 'always', { null: 'ignore' }],
+      'prefer-const': 'error',
+      '@typescript-eslint/no-explicit-any': 'error',
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },
+      ],
+      // Deliberately off: `emitDecoratorMetadata` needs Nest providers to be
+      // value imports, so a type-only import silently breaks dependency
+      // injection at runtime (and `--fix` would rewrite them for you).
+      '@typescript-eslint/consistent-type-imports': 'off',
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "MemberExpression[property.name='\\$queryRawUnsafe']",
+          message: 'Raw SQL escape hatches are banned (ADR D-18). Use the Prisma query API.',
+        },
+        {
+          selector: "MemberExpression[property.name='\\$executeRawUnsafe']",
+          message: 'Raw SQL escape hatches are banned (ADR D-18). Use the Prisma query API.',
+        },
+        {
+          selector: "Property[key.name='dangerouslySetInnerHTML']",
+          message: 'No inline HTML: render text, not markup (B2).',
+        },
+        {
+          selector: "CallExpression[callee.name='eval']",
+          message: 'eval() is never acceptable in a request path.',
+        },
+      ],
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            { name: 'child_process', message: 'No shell execution from the API (B1).' },
+            { name: 'node:child_process', message: 'No shell execution from the API (B1).' },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    // Boot-time configuration failure is printed before a logger exists.
+    files: ['apps/api/src/config/**/*.ts'],
+    rules: { 'no-console': 'off' },
+  },
+  {
+    files: ['**/*.spec.ts', 'apps/api/test/**/*.ts'],
+    rules: {
+      '@typescript-eslint/no-non-null-assertion': 'off',
+      '@typescript-eslint/no-unused-vars': 'off',
+    },
+  },
+  prettier,
+);

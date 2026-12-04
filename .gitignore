@@ -1,0 +1,34 @@
+# dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# build output
+dist/
+build/
+out/
+*.tsbuildinfo
+
+# tests
+coverage/
+junit.xml
+*.lcov
+
+# env & secrets — never commit a real .env
+.env
+.env.*
+!.env.example
+
+# prisma generated client (recreated by `npm run db:generate`)
+apps/api/src/generated/
+
+# editor / OS
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+
+# logs
+*.log
+npm-debug.log*

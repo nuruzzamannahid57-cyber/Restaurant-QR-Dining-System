@@ -1,0 +1,39 @@
+{
+  "name": "restaurant-qr-dining-system",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Restaurant QR dining system — API foundation, guest PWA and staff consoles",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22.11.0 <23"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/api",
+    "apps/web"
+  ],
+  "scripts": {
+    "build": "npm run build -w @qrdining/shared && npm run build -w @qrdining/api",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "typecheck": "npm run typecheck -w @qrdining/shared && npm run typecheck -w @qrdining/api",
+    "test": "npm run build -w @qrdining/shared && npm run test -w @qrdining/api",
+    "test:e2e": "npm run build -w @qrdining/shared && npm run test:e2e -w @qrdining/api",
+    "verify": "npm run lint && npm run typecheck && npm run test",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "db:generate": "npm run db:generate -w @qrdining/api",
+    "db:migrate": "npm run db:migrate -w @qrdining/api",
+    "db:seed": "npm run db:seed -w @qrdining/api"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "@types/node": "22.20.7",
+    "eslint": "9.39.5",
+    "eslint-config-prettier": "10.1.9",
+    "globals": "16.5.0",
+    "prettier": "3.10.2",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.74.0"
+  }
+}

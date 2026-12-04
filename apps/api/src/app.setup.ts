@@ -1,0 +1,63 @@
+import { NestExpressApplication } from '@nestjs/platform-express';
+import { json, urlencoded } from 'express';
+import { NextFunction, Request, Response } from 'express';
+import { buildProblem } from './common/problem';
+import { AppConfigService } from './config/config.module';
+import { corsMiddleware } from './security/cors.middleware';
+import { securityHeaders } from './security/headers.middleware';
+
+/**
+ * HTTP-level configuration shared by `main.ts` and the test harness, so the app
+ * the tests exercise is the app that runs in production (headers, CORS, body
+ * limits and all).
+ */
+export function configureApp(app: NestExpressApplication, config: AppConfigService): void {
+  const settings = config.all;
+
+  app.disable('x-powered-by');
+  app.set('etag', false);
+  // Express must not interpret X-Forwarded-For itself: address resolution lives in
+  // TrafficService, which knows which proxies are ours (ADR D-26).
+  app.set('trust proxy', false);
+
+  app.use(securityHeaders({ hsts: settings.hstsEnabled }));
+  app.use(corsMiddleware(settings.corsOrigins, settings.isProduction));
+
+  const limit = settings.maxBodyBytes;
+  app.use(json({ limit }));
+  app.use(urlencoded({ extended: false, limit }));
+
+  // Body-parser rejects a payload before the Nest exception layer sees it, so
+  // these two failures are answered here — in the same problem+json shape as
+  // everything else, rather than as an opaque 500.
+  app.use((error: unknown, request: Request, response: Response, next: NextFunction) => {
+    const status = (error as { status?: number; type?: string } | undefined)?.status;
+    const type = (error as { type?: string } | undefined)?.type;
+    const requestId = String(response.getHeader('X-Request-Id') ?? '') || null;
+    const instance = request.originalUrl ?? null;
+    if (status === 413) {
+      response
+        .status(413)
+        .contentType('application/problem+json')
+        .json(
+          buildProblem('PAYLOAD_TOO_LARGE', `Request body exceeds ${limit} bytes.`, {
+            requestId,
+            instance,
+          }),
+        );
+      return;
+    }
+    if (type === 'entity.parse.failed' || status === 400) {
+      response
+        .status(400)
+        .contentType('application/problem+json')
+        .json(
+          buildProblem('BAD_REQUEST', 'Request body is not valid JSON.', { requestId, instance }),
+        );
+      return;
+    }
+    next(error);
+  });
+
+  app.enableShutdownHooks();
+}
