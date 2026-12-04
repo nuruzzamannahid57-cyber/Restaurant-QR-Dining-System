@@ -239,6 +239,98 @@ export const AUTHORIZATION_MATRIX: readonly RouteRule[] = [
     rateLimit: 'admin.menu.add_on_update',
   },
 
+
+  // ── ordering: guest (step 4) ───────────────────────────────────────────
+  {
+    method: 'GET',
+    path: '/orders/current',
+    access: 'public',
+    roles: [],
+    rateLimit: 'guest.order_list',
+  },
+  {
+    method: 'POST',
+    path: '/orders',
+    access: 'public',
+    roles: [],
+    skipCsrf: true,
+    rateLimit: 'guest.order_place',
+  },
+  { method: 'GET', path: '/orders/:id', access: 'public', roles: [], rateLimit: 'guest.order_get' },
+  {
+    method: 'POST',
+    path: '/waiter-calls',
+    access: 'public',
+    roles: [],
+    skipCsrf: true,
+    rateLimit: 'guest.waiter_call',
+  },
+  {
+    method: 'GET',
+    path: '/waiter-calls/current',
+    access: 'public',
+    roles: [],
+    rateLimit: 'guest.waiter_call_list',
+  },
+
+  // ── ordering: kitchen and floor (step 4) ───────────────────────────────
+  {
+    method: 'GET',
+    path: '/kitchen/queue',
+    access: 'staff',
+    roles: ['KITCHEN', 'WAITER', 'CASHIER', 'ADMIN'],
+    rateLimit: 'kitchen.queue',
+  },
+  {
+    method: 'GET',
+    path: '/staff/orders/:id',
+    access: 'staff',
+    roles: ['KITCHEN', 'WAITER', 'CASHIER', 'ADMIN'],
+    rateLimit: 'staff.order_get',
+  },
+  {
+    method: 'POST',
+    path: '/staff/orders/:id/status',
+    access: 'staff',
+    roles: ['KITCHEN', 'WAITER', 'CASHIER', 'ADMIN'],
+    rateLimit: 'staff.order_status',
+  },
+  {
+    method: 'POST',
+    path: '/staff/orders/:id/items/:itemId/status',
+    access: 'staff',
+    roles: ['KITCHEN', 'WAITER', 'CASHIER', 'ADMIN'],
+    rateLimit: 'staff.order_item_status',
+  },
+  {
+    method: 'POST',
+    path: '/staff/orders/:id/eta',
+    access: 'staff',
+    roles: ['KITCHEN', 'ADMIN'],
+    rateLimit: 'staff.order_eta',
+  },
+  {
+    method: 'GET',
+    path: '/staff/waiter-calls',
+    access: 'staff',
+    roles: ['KITCHEN', 'WAITER', 'CASHIER', 'ADMIN'],
+    rateLimit: 'staff.waiter_calls',
+  },
+  {
+    method: 'POST',
+    path: '/staff/waiter-calls/:id/ack',
+    access: 'staff',
+    roles: ['KITCHEN', 'WAITER', 'CASHIER', 'ADMIN'],
+    rateLimit: 'staff.waiter_call_ack',
+  },
+  {
+    method: 'POST',
+    path: '/staff/waiter-calls/:id/done',
+    access: 'staff',
+    roles: ['KITCHEN', 'WAITER', 'CASHIER', 'ADMIN'],
+    rateLimit: 'staff.waiter_call_done',
+  },
+
   // ── health ─────────────────────────────────────────────────────────────
   { method: 'GET', path: '/health/live', access: 'public', roles: [], rateLimit: 'none' },
   { method: 'GET', path: '/health/ready', access: 'public', roles: [], rateLimit: 'none' },

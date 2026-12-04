@@ -20,6 +20,8 @@ import { SettingsModule } from './settings/settings.module';
 import { TrafficModule } from './traffic/traffic.module';
 import { FloorModule } from './floor/floor.module';
 import { MenuModule } from './menu/menu.module';
+import { OrdersModule } from './orders/orders.module';
+import { RealtimeModule } from './realtime/realtime.module';
 import { UsersModule } from './users/users.module';
 
 /**
@@ -50,6 +52,8 @@ const globalGuards: Provider[] = [
     AuthModule,
     FloorModule,
     MenuModule,
+    OrdersModule,
+    RealtimeModule,
     UsersModule,
     SettingsModule,
   ],

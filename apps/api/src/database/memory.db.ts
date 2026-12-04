@@ -613,9 +613,10 @@ export class MemoryDb implements Db {
   };
 
   private withItems(order: OrderRow): OrderWithItems {
+    // Insertion order, matching what PostgreSQL returns for the nested read: the
+    // guest's own ordering must not change between placing and re-reading an order.
     const items = [...this.orderItemRows.values()]
       .filter((item) => item.orderId === order.id)
-      .sort((a, b) => a.nameEnSnapshot.localeCompare(b.nameEnSnapshot))
       .map((item) => ({
         ...item,
         addOns: [...this.orderItemAddOnRows.values()].filter((addOn) => addOn.orderItemId === item.id),
