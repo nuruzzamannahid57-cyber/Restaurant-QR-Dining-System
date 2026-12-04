@@ -113,12 +113,13 @@ jobs:
           path: ${{ runner.temp }}/trivy-cache
           key: trivy-db-${{ github.run_id }}
           restore-keys: trivy-db-
-      - name: Scan the image (fails on HIGH/CRITICAL with a fix available)
+      - name: Scan the image
+        id: scan
         env:
           # The default DB path goes through a Google-hosted mirror that rate-limits
           # shared runners (HTTP 429), which fails the scan for reasons that have
           # nothing to do with this repository. Read the DB straight from the
-          # project's own registry instead, and retry the pull.
+          # project's own registry instead.
           TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db
         run: |
           set +e
@@ -129,20 +130,66 @@ jobs:
             aquasec/trivy:0.67.2 image \
             --severity HIGH,CRITICAL \
             --ignore-unfixed \
-            --exit-code 1 \
+            --format json \
+            --output /tmp/trivy.json \
             --no-progress \
             --timeout 15m \
             qrdining-api:ci 2>&1 | tee /tmp/trivy.log
-          status=${PIPESTATUS[0]}
-          if [ "$status" -eq 0 ]; then
-            exit 0
-          fi
-          # Exit 1 means findings, which must fail the job. Anything else is the
-          # scanner being unable to do its work — a database/registry outage — and
-          # that is reported as an explicit warning so the red X keeps meaning
-          # "the image has vulnerabilities".
-          if grep -qE 'failed to download vulnerability DB|DB error|unable to initialize' /tmp/trivy.log; then
-            echo "::warning title=Trivy vulnerability DB unavailable::The scan did not run (registry/DB outage), so this job proves nothing about the image. Re-run it before release."
-            exit 0
-          fi
-          exit "$status"
+          # Trivy exits non-zero both for findings *and* for its own failures, so the
+          # verdict is decided by the report in the next step, not by this code.
+          echo "trivy exit code: $?"
+      - name: Decide the verdict from the report
+        # A finding here must fail the job; an outage of the database or the
+        # registry must not look like one. The JSON report is the discriminator.
+        run: |
+          node - <<'JS'
+          const fs = require('node:fs');
+          const log = fs.existsSync('/tmp/trivy.log') ? fs.readFileSync('/tmp/trivy.log', 'utf8') : '';
+          const summary = process.env.GITHUB_STEP_SUMMARY;
+
+          if (!fs.existsSync('/tmp/trivy.json')) {
+            if (/failed to download vulnerability DB|DB error|unable to initialize/i.test(log)) {
+              console.log('::warning title=Trivy vulnerability DB unavailable::The scan did not run (registry/DB outage), so this job proves nothing about the image. Re-run it before release.');
+              process.exit(0);
+            }
+            console.log('::error title=Trivy produced no report::The scanner ran but wrote no JSON. See the step log.');
+            process.exit(1);
+          }
+
+          const report = JSON.parse(fs.readFileSync('/tmp/trivy.json', 'utf8'));
+          const findings = [];
+          for (const result of report.Results ?? []) {
+            for (const vuln of result.Vulnerabilities ?? []) {
+              if (vuln.FixedVersion) findings.push({ target: result.Target, ...vuln });
+            }
+          }
+
+          if (findings.length === 0) {
+            fs.appendFileSync(summary, '## Trivy: no HIGH/CRITICAL findings with a fix available\n');
+            process.exit(0);
+          }
+
+          // Surface each finding as an annotation *and* in the job summary: the job
+          // log is not always retrievable from a script, annotations are.
+          for (const finding of findings.slice(0, 20)) {
+            console.log(`::error title=${finding.VulnerabilityID} in ${finding.PkgName}::${finding.Severity} ${finding.PkgName} ${finding.InstalledVersion} → ${finding.FixedVersion} (${finding.VulnerabilityID}) in ${finding.Target}`);
+          }
+          const rows = findings
+            .map((f) => `| ${f.VulnerabilityID} | ${f.Severity} | ${f.PkgName} | ${f.InstalledVersion} | ${f.FixedVersion} | ${f.Target} |`)
+            .join('\n');
+          fs.appendFileSync(
+            summary,
+            `## Trivy: ${findings.length} HIGH/CRITICAL finding(s) with a fix available\n\n| CVE | Severity | Package | Installed | Fixed in | Image layer |\n|---|---|---|---|---|---|\n${rows}\n`,
+          );
+          process.exit(1);
+          JS
+      - name: Keep the scanner report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: trivy-report
+          path: |
+            /tmp/trivy.json
+            /tmp/trivy.log
+          retention-days: 14
+          if-no-files-found: ignore

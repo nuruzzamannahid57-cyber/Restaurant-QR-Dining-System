@@ -7,7 +7,7 @@
 # be started with a read-only root filesystem (see docs/deployment.md).
 # ─────────────────────────────────────────────────────────────────────────────
 
-FROM node:22.11.0-bookworm-slim AS base
+FROM node:22.22.3-bookworm-slim AS base
 WORKDIR /app
 ENV NPM_CONFIG_UPDATE_NOTIFIER=false \
     NPM_CONFIG_FUND=false \
@@ -37,7 +37,7 @@ RUN npm run build -w @qrdining/shared \
 RUN npm prune --omit=dev --ignore-scripts
 
 # ── runtime ──────────────────────────────────────────────────────────────────
-FROM node:22.11.0-bookworm-slim AS runtime
+FROM node:22.22.3-bookworm-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production \
     PORT=3000 \
