@@ -340,11 +340,11 @@ export class PrismaDb implements Db {
     },
   };
 
-
   // ── floor (step 4) ──────────────────────────────────────────────────
 
   readonly tablesApi = {
-    create: (data: TableCreateData) => this.client.diningTable.create({ data }) as Promise<TableRow>,
+    create: (data: TableCreateData) =>
+      this.client.diningTable.create({ data }) as Promise<TableRow>,
     byId: (id: string) => this.client.diningTable.findUnique({ where: { id } }),
     byNumber: (number: number) => this.client.diningTable.findUnique({ where: { number } }),
     byToken: (token: string) => this.client.diningTable.findUnique({ where: { token } }),
@@ -386,7 +386,8 @@ export class PrismaDb implements Db {
   // ── menu ────────────────────────────────────────────────────────────
 
   readonly categoriesApi = {
-    create: (data: CategoryCreateData) => this.client.category.create({ data }) as Promise<CategoryRow>,
+    create: (data: CategoryCreateData) =>
+      this.client.category.create({ data }) as Promise<CategoryRow>,
     byId: (id: string) => this.client.category.findUnique({ where: { id } }),
     list: () =>
       this.client.category.findMany({ orderBy: [{ sortOrder: 'asc' }, { nameEn: 'asc' }] }),
@@ -398,7 +399,10 @@ export class PrismaDb implements Db {
     create: async (data: MenuItemCreateData) => {
       const { spicyOptions, ...rest } = data;
       const created = await this.client.menuItem.create({
-        data: { ...rest, ...(spicyOptions?.length ? { spicyOptions: { create: spicyOptions } } : {}) },
+        data: {
+          ...rest,
+          ...(spicyOptions?.length ? { spicyOptions: { create: spicyOptions } } : {}),
+        },
       });
       return mapMenuItem(created as never);
     },
@@ -417,9 +421,11 @@ export class PrismaDb implements Db {
       return rows.map((row) => mapMenuItem(row as never));
     },
     update: async (id: string, patch: MenuItemUpdateData) =>
-      mapMenuItem((await this.guard(() =>
-        this.client.menuItem.update({ where: { id }, data: patch }),
-      )) as never),
+      mapMenuItem(
+        (await this.guard(() =>
+          this.client.menuItem.update({ where: { id }, data: patch }),
+        )) as never,
+      ),
   };
 
   readonly spicyOptionsApi = {
@@ -441,7 +447,9 @@ export class PrismaDb implements Db {
         mapAddOn(row as never),
       ),
     update: async (id: string, patch: AddOnUpdateData) =>
-      mapAddOn((await this.guard(() => this.client.addOn.update({ where: { id }, data: patch }))) as never),
+      mapAddOn(
+        (await this.guard(() => this.client.addOn.update({ where: { id }, data: patch }))) as never,
+      ),
     linkToItem: async (menuItemId: string, addOnId: string) => {
       await this.client.menuItemAddOn.create({ data: { menuItemId, addOnId } });
     },
@@ -519,9 +527,11 @@ export class PrismaDb implements Db {
         this.client.order.update({ where: { id }, data: patch }),
       )) as unknown as OrderRow,
     updateItem: async (id: string, patch: Parameters<Db['orders']['updateItem']>[1]) =>
-      mapOrderItem((await this.guard(() =>
-        this.client.orderItem.update({ where: { id }, data: patch }),
-      )) as never),
+      mapOrderItem(
+        (await this.guard(() =>
+          this.client.orderItem.update({ where: { id }, data: patch }),
+        )) as never,
+      ),
     addStatusEvent: (data: Omit<OrderStatusEventRow, 'id' | 'createdAt'> & { createdAt?: Date }) =>
       this.client.orderStatusEvent.create({ data }) as Promise<OrderStatusEventRow>,
     listStatusEvents: (orderId: string) =>

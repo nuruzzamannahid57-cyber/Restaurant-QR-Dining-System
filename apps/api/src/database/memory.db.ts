@@ -359,7 +359,8 @@ export class MemoryDb implements Db {
       this.seatingRequestRows.set(row.id, row);
       return clone(row);
     },
-    byId: async (id: string): Promise<SeatingRequestRow | null> => clone(this.seatingRequestRows.get(id)),
+    byId: async (id: string): Promise<SeatingRequestRow | null> =>
+      clone(this.seatingRequestRows.get(id)),
     listPending: async (now: Date, limit: number): Promise<SeatingRequestRow[]> =>
       [...this.seatingRequestRows.values()]
         .filter((row) => row.status === 'PENDING' && row.expiresAt.getTime() > now.getTime())
@@ -579,7 +580,10 @@ export class MemoryDb implements Db {
       return clone(order);
     },
 
-    updateItem: async (id: string, patch: Parameters<Db['orders']['updateItem']>[1]): Promise<OrderItemRow> => {
+    updateItem: async (
+      id: string,
+      patch: Parameters<Db['orders']['updateItem']>[1],
+    ): Promise<OrderItemRow> => {
       const item = this.orderItemRows.get(id);
       if (!item) throw new DatabaseNotFound('OrderItem');
       Object.assign(item, patch);
@@ -619,7 +623,9 @@ export class MemoryDb implements Db {
       .filter((item) => item.orderId === order.id)
       .map((item) => ({
         ...item,
-        addOns: [...this.orderItemAddOnRows.values()].filter((addOn) => addOn.orderItemId === item.id),
+        addOns: [...this.orderItemAddOnRows.values()].filter(
+          (addOn) => addOn.orderItemId === item.id,
+        ),
       }));
     return { ...order, items };
   }
@@ -657,7 +663,10 @@ export class MemoryDb implements Db {
       [...this.waiterCallRows.values()].filter(
         (row) => row.sessionId === sessionId && row.createdAt.getTime() >= since.getTime(),
       ).length,
-    update: async (id: string, patch: Parameters<Db['waiterCalls']['update']>[1]): Promise<WaiterCallRow> => {
+    update: async (
+      id: string,
+      patch: Parameters<Db['waiterCalls']['update']>[1],
+    ): Promise<WaiterCallRow> => {
       const row = this.waiterCallRows.get(id);
       if (!row) throw new DatabaseNotFound('WaiterCall');
       Object.assign(row, patch);

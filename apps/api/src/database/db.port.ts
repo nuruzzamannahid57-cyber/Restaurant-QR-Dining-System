@@ -270,9 +270,30 @@ export interface Db {
     byId(id: string): Promise<OrderWithItems | null>;
     bySession(sessionId: string): Promise<OrderWithItems[]>;
     nextOrderNumber(businessDate: Date): Promise<number>;
-    update(id: string, patch: Partial<Pick<OrderRow, 'status' | 'acceptedAt' | 'cookingAt' | 'readyAt' | 'servedAt' | 'cancelledAt' | 'cancelReason' | 'estimatedMinutes' | 'estimatedReadyAt'>>): Promise<OrderRow>;
-    updateItem(id: string, patch: Partial<Pick<OrderItemRow, 'status' | 'estimatedMinutes' | 'estimatedReadyAt'>>): Promise<OrderItemRow>;
-    addStatusEvent(data: Omit<OrderStatusEventRow, 'id' | 'createdAt'> & { createdAt?: Date }): Promise<OrderStatusEventRow>;
+    update(
+      id: string,
+      patch: Partial<
+        Pick<
+          OrderRow,
+          | 'status'
+          | 'acceptedAt'
+          | 'cookingAt'
+          | 'readyAt'
+          | 'servedAt'
+          | 'cancelledAt'
+          | 'cancelReason'
+          | 'estimatedMinutes'
+          | 'estimatedReadyAt'
+        >
+      >,
+    ): Promise<OrderRow>;
+    updateItem(
+      id: string,
+      patch: Partial<Pick<OrderItemRow, 'status' | 'estimatedMinutes' | 'estimatedReadyAt'>>,
+    ): Promise<OrderItemRow>;
+    addStatusEvent(
+      data: Omit<OrderStatusEventRow, 'id' | 'createdAt'> & { createdAt?: Date },
+    ): Promise<OrderStatusEventRow>;
     listStatusEvents(orderId: string): Promise<OrderStatusEventRow[]>;
     listKitchen(now: Date): Promise<OrderWithItems[]>;
   };
@@ -280,9 +301,17 @@ export interface Db {
   waiterCalls: {
     create(data: WaiterCallCreateData): Promise<WaiterCallRow>;
     byId(id: string): Promise<WaiterCallRow | null>;
-    list(filter: { status?: WaiterCallRow['status']; sessionId?: string }, limit: number): Promise<WaiterCallRow[]>;
+    list(
+      filter: { status?: WaiterCallRow['status']; sessionId?: string },
+      limit: number,
+    ): Promise<WaiterCallRow[]>;
     recentCountForSession(sessionId: string, since: Date): Promise<number>;
-    update(id: string, patch: Partial<Pick<WaiterCallRow, 'status' | 'ackedById' | 'ackedAt' | 'doneById' | 'doneAt'>>): Promise<WaiterCallRow>;
+    update(
+      id: string,
+      patch: Partial<
+        Pick<WaiterCallRow, 'status' | 'ackedById' | 'ackedAt' | 'doneById' | 'doneAt'>
+      >,
+    ): Promise<WaiterCallRow>;
   };
 
   uploads: {

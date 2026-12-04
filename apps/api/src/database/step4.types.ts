@@ -6,7 +6,6 @@ import type {
   TrafficSource,
 } from '@qrdining/shared';
 
-
 /**
  * Row shapes for the floor, menu and ordering domains (step 4).
  *

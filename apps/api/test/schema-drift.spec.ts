@@ -40,7 +40,17 @@ interface ParsedSchema {
   models: Map<string, SchemaModel>;
 }
 
-const SCALARS = new Set(['String', 'Int', 'BigInt', 'Float', 'Decimal', 'Boolean', 'DateTime', 'Json', 'Bytes']);
+const SCALARS = new Set([
+  'String',
+  'Int',
+  'BigInt',
+  'Float',
+  'Decimal',
+  'Boolean',
+  'DateTime',
+  'Json',
+  'Bytes',
+]);
 
 function stripComment(line: string): string {
   let inString = false;
@@ -160,7 +170,10 @@ interface ParsedSql {
   primaryKeys: Map<string, string[]>;
   uniques: Map<string, string[][]>;
   indexes: Map<string, string[][]>;
-  foreignKeys: Map<string, { columns: string[]; table: string; refColumns: string[]; onDelete: string | null }[]>;
+  foreignKeys: Map<
+    string,
+    { columns: string[]; table: string; refColumns: string[]; onDelete: string | null }[]
+  >;
 }
 
 function parseSql(source: string): ParsedSql {
@@ -192,10 +205,7 @@ function parseSql(source: string): ParsedSql {
 
       const pk = /PRIMARY KEY \((.*)\)/.exec(line);
       if (pk) {
-        primaryKeys.set(
-          table,
-          splitColumns(pk[1] as string),
-        );
+        primaryKeys.set(table, splitColumns(pk[1] as string));
         continue;
       }
       const unique = /(?:CONSTRAINT "\w+" )?UNIQUE \(([^)]*)\)/.exec(line);
@@ -231,7 +241,9 @@ function parseSql(source: string): ParsedSql {
     /ALTER TABLE "(\w+)" ADD CONSTRAINT "\w+" FOREIGN KEY \(([^)]*)\) REFERENCES "(\w+)"\(([^)]*)\)([^;]*);/g,
   )) {
     const table = match[1] as string;
-    const onDelete = /ON DELETE (CASCADE|RESTRICT|SET NULL|NO ACTION|SET DEFAULT)/.exec(match[5] ?? '');
+    const onDelete = /ON DELETE (CASCADE|RESTRICT|SET NULL|NO ACTION|SET DEFAULT)/.exec(
+      match[5] ?? '',
+    );
     const list = foreignKeys.get(table) ?? [];
     list.push({
       columns: splitColumns(match[2] as string),
@@ -279,7 +291,8 @@ describe('prisma schema ↔ migration SQL drift', () => {
       }
     }
     for (const name of sql.enums.keys()) {
-      if (!schema.enums.has(name)) problems.push(`enum ${name} exists in the migration but not in the schema`);
+      if (!schema.enums.has(name))
+        problems.push(`enum ${name} exists in the migration but not in the schema`);
     }
     expect(problems).toEqual([]);
   });
@@ -306,7 +319,9 @@ describe('prisma schema ↔ migration SQL drift', () => {
         }
         const expectedType = sqlTypeOf(field, schema.enums);
         if (column.type !== expectedType) {
-          problems.push(`${model.table}.${field.column}: type ${column.type} vs expected ${expectedType}`);
+          problems.push(
+            `${model.table}.${field.column}: type ${column.type} vs expected ${expectedType}`,
+          );
         }
         if (column.notNull !== !field.optional) {
           problems.push(
@@ -318,7 +333,8 @@ describe('prisma schema ↔ migration SQL drift', () => {
       }
 
       for (const column of columns.keys()) {
-        if (!expected.has(column)) problems.push(`${model.table}.${column} exists in SQL but not in the schema`);
+        if (!expected.has(column))
+          problems.push(`${model.table}.${column} exists in SQL but not in the schema`);
       }
     }
 
@@ -342,7 +358,9 @@ describe('prisma schema ↔ migration SQL drift', () => {
           return field.column;
         });
 
-      const singleId = model.fields.filter((field) => /@id\b/.test(field.attributes)).map((field) => field.column);
+      const singleId = model.fields
+        .filter((field) => /@id\b/.test(field.attributes))
+        .map((field) => field.column);
       const compositeId = model.blocks.find((block) => block.startsWith('@@id('));
       const expectedPk = compositeId
         ? columnsOf(splitColumns(/\[([^\]]+)\]/.exec(compositeId)?.[1] as string))
@@ -354,22 +372,32 @@ describe('prisma schema ↔ migration SQL drift', () => {
 
       const expectedUniques: string[] = [];
       for (const block of model.blocks.filter((candidate) => candidate.startsWith('@@unique('))) {
-        expectedUniques.push(columnsOf(splitColumns(/\[([^\]]+)\]/.exec(block)?.[1] as string)).join(','));
+        expectedUniques.push(
+          columnsOf(splitColumns(/\[([^\]]+)\]/.exec(block)?.[1] as string)).join(','),
+        );
       }
       for (const field of model.fields) {
         if (/@unique\b/.test(field.attributes)) expectedUniques.push(field.column);
       }
-      const actualUniques = (sql.uniques.get(model.table) ?? []).map((columns) => columns.join(','));
+      const actualUniques = (sql.uniques.get(model.table) ?? []).map((columns) =>
+        columns.join(','),
+      );
       for (const unique of expectedUniques) {
-        if (!actualUniques.includes(unique)) problems.push(`${model.table}: missing UNIQUE (${unique})`);
+        if (!actualUniques.includes(unique))
+          problems.push(`${model.table}: missing UNIQUE (${unique})`);
       }
 
       const expectedIndexes: string[] = model.blocks
         .filter((block) => block.startsWith('@@index('))
-        .map((block) => columnsOf(splitColumns(/\[([^\]]+)\]/.exec(block)?.[1] as string)).join(','));
-      const actualIndexes = (sql.indexes.get(model.table) ?? []).map((columns) => columns.join(','));
+        .map((block) =>
+          columnsOf(splitColumns(/\[([^\]]+)\]/.exec(block)?.[1] as string)).join(','),
+        );
+      const actualIndexes = (sql.indexes.get(model.table) ?? []).map((columns) =>
+        columns.join(','),
+      );
       for (const index of expectedIndexes) {
-        if (!actualIndexes.includes(index)) problems.push(`${model.table}: missing INDEX (${index})`);
+        if (!actualIndexes.includes(index))
+          problems.push(`${model.table}: missing INDEX (${index})`);
       }
     }
 
@@ -380,7 +408,10 @@ describe('prisma schema ↔ migration SQL drift', () => {
     const problems: string[] = [];
 
     for (const model of schema.models.values()) {
-      const expected = new Map<string, { table: string; refColumns: string[]; onDelete: string | null }>();
+      const expected = new Map<
+        string,
+        { table: string; refColumns: string[]; onDelete: string | null }
+      >();
 
       for (const field of model.fields) {
         if (!isRelation(field, schema.models)) continue;
@@ -412,7 +443,9 @@ describe('prisma schema ↔ migration SQL drift', () => {
           continue;
         }
         if (found.table !== want.table) {
-          problems.push(`${model.table}(${key}) references ${found.table} vs expected ${want.table}`);
+          problems.push(
+            `${model.table}(${key}) references ${found.table} vs expected ${want.table}`,
+          );
         }
         if (found.refColumns.join(',') !== want.refColumns.join(',')) {
           problems.push(
@@ -420,13 +453,17 @@ describe('prisma schema ↔ migration SQL drift', () => {
           );
         }
         if ((found.onDelete ?? null) !== want.onDelete) {
-          problems.push(`${model.table}(${key}) ON DELETE ${found.onDelete} vs expected ${want.onDelete}`);
+          problems.push(
+            `${model.table}(${key}) ON DELETE ${found.onDelete} vs expected ${want.onDelete}`,
+          );
         }
       }
 
       for (const fk of actual) {
         if (!expected.has(fk.columns.join(','))) {
-          problems.push(`${model.table}: foreign key (${fk.columns}) is not declared in the schema`);
+          problems.push(
+            `${model.table}: foreign key (${fk.columns}) is not declared in the schema`,
+          );
         }
       }
     }

@@ -75,12 +75,18 @@ describeIfDatabase('PrismaDb adapter (PostgreSQL)', () => {
 
   it('PDB-03 persists settings updates and converts Decimal to a string', async () => {
     const before = await db.settings.get();
-    const updated = await db.settings.update({ vatPercent: '7.50', venueIpRanges: ['10.20.7.0/24'] });
+    const updated = await db.settings.update({
+      vatPercent: '7.50',
+      venueIpRanges: ['10.20.7.0/24'],
+    });
     expect(updated.vatPercent).toBe('7.50');
     expect(updated.venueIpRanges).toEqual(['10.20.7.0/24']);
 
     // Restore so the rest of the run sees defaults.
-    await db.settings.update({ vatPercent: before.vatPercent, venueIpRanges: before.venueIpRanges });
+    await db.settings.update({
+      vatPercent: before.vatPercent,
+      venueIpRanges: before.venueIpRanges,
+    });
   });
 
   it('PDB-04 stores refresh tokens, finds them by hash and revokes a family', async () => {

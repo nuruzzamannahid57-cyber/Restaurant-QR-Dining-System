@@ -21,6 +21,14 @@ import { RequestWithUser } from '../security/jwt-auth.guard';
 import { MAX_UPLOAD_BYTES } from './image.pipeline';
 import { UploadsService } from './uploads.service';
 
+/** The subset of Multer's file object the pipeline needs. */
+interface UploadedImage {
+  readonly buffer: Buffer;
+  readonly originalname: string;
+  readonly mimetype: string;
+  readonly size: number;
+}
+
 const PURPOSES = new Set(['MENU_ITEM', 'CATEGORY', 'LOGO', 'OTHER']);
 
 /**
@@ -38,7 +46,7 @@ export class UploadsController {
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_UPLOAD_BYTES, files: 1 } }))
   @RateLimit({ name: 'admin.upload', primary: { scope: 'account', burst: 30, windowSeconds: 300 } })
   async upload(
-    @UploadedFile() file: Express.Multer.File | undefined,
+    @UploadedFile() file: UploadedImage | undefined,
     @Query('purpose') purpose: string | undefined,
     @Req() request: RequestWithUser,
   ) {

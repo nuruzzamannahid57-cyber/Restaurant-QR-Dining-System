@@ -28,7 +28,6 @@ export interface RouteRule {
 }
 
 export const AUTHORIZATION_MATRIX: readonly RouteRule[] = [
-
   // ── floor: guest (step 4) ──────────────────────────────────────────────
   { method: 'GET', path: '/t/:token', access: 'public', roles: [], rateLimit: 'guest.bootstrap' },
   {
@@ -47,7 +46,13 @@ export const AUTHORIZATION_MATRIX: readonly RouteRule[] = [
     skipCsrf: true,
     rateLimit: 'guest.seating_request',
   },
-  { method: 'GET', path: '/sessions/current', access: 'public', roles: [], rateLimit: 'guest.session_current' },
+  {
+    method: 'GET',
+    path: '/sessions/current',
+    access: 'public',
+    roles: [],
+    rateLimit: 'guest.session_current',
+  },
 
   // ── floor: staff console (step 4) ──────────────────────────────────────
   {
@@ -140,7 +145,6 @@ export const AUTHORIZATION_MATRIX: readonly RouteRule[] = [
     stepUp: 'TOKEN_ROTATION',
     rateLimit: 'admin.tables.revoke',
   },
-
 
   // ── menu: guest (step 4) ───────────────────────────────────────────────
   { method: 'GET', path: '/t/:token/menu', access: 'public', roles: [], rateLimit: 'guest.menu' },
@@ -239,7 +243,6 @@ export const AUTHORIZATION_MATRIX: readonly RouteRule[] = [
     rateLimit: 'admin.menu.add_on_update',
   },
 
-
   // ── ordering: guest (step 4) ───────────────────────────────────────────
   {
     method: 'GET',
@@ -330,7 +333,6 @@ export const AUTHORIZATION_MATRIX: readonly RouteRule[] = [
     roles: ['KITCHEN', 'WAITER', 'CASHIER', 'ADMIN'],
     rateLimit: 'staff.waiter_call_done',
   },
-
 
   // ── media and uploads (step 4) ─────────────────────────────────────────
   {
