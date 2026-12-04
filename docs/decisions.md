@@ -526,11 +526,15 @@ reputation carries it, and the credential is a mailbox the restaurant can revoke
 transport is **SMTP to the restaurant's own mailbox**, with no third-party email service
 between the guest and the restaurant.
 
-- **The adapter is Nodemailer** (`6.9.16`, pinned exactly) — the SMTP client, not a mail
+- **The adapter is Nodemailer** (`10.6.3`, pinned exactly) — the SMTP client, not a mail
   service. It is the one runtime dependency this step adds, it is covered by the blocking
   `npm audit` job like everything else, and `SmtpMailer` wraps it: transport options are
   built here, headers are stripped here, and failures are reduced to a class name here, so
-  the library's own logging and defaults are never the last word.
+  the library's own logging and defaults are never the last word. The first pin was 6.9.16,
+  which the audit job rejected: that line carries a set of recipient-parsing and TLS
+  advisories (including a DNS-cache `servername` reuse that can leak SMTP credentials
+  between transports), fixed only in 10.x. The dependency gate caught it before the branch
+  could merge, which is the gate doing exactly its job.
 - **Configuration is fail-closed.** `MAIL_TRANSPORT` has no default outside a test run;
   production must name `smtp` and carry `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD`,
   `MAIL_FROM_NAME` and `MAIL_FROM_ADDRESS`, and `recording` is refused there. TLS is 1.2
