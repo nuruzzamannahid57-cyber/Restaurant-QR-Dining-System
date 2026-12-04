@@ -64,7 +64,15 @@ export class UsersService {
     return toStaffUserView(user);
   }
 
-  async create(actor: ActingStaff, body: CreateUserBody): Promise<StaffUserView> {
+  /**
+   * Create a staff account.
+   *
+   * `actor` is null only for system-initiated creation (the seed script), which
+   * is recorded as a SYSTEM audit event rather than attributed to a person who
+   * did not do it — and which would otherwise need a fake user id that a real
+   * database rejects on the audit foreign key.
+   */
+  async create(actor: ActingStaff | null, body: CreateUserBody): Promise<StaffUserView> {
     const existing = await this.db.users.byEmail(body.email);
     if (existing)
       throw new ApiError('EMAIL_ALREADY_EXISTS', 'An account with this email already exists.');
@@ -109,7 +117,8 @@ export class UsersService {
       action: 'user.created',
       entity: 'User',
       entityId: user.id,
-      actorId: actor.id,
+      actorId: actor?.id ?? null,
+      actorType: actor ? 'STAFF' : 'SYSTEM',
       after: {
         email: user.email,
         name: user.name,

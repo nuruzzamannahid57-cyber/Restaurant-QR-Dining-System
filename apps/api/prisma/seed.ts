@@ -93,16 +93,13 @@ async function main(): Promise<void> {
         continue;
       }
       const password = process.env[account.envKey] ?? generatePassword();
-      const created_account = await users.create(
-        // The first account seeds the rest; a system actor is used until then.
-        { id: actorId ?? '00000000-0000-4000-8000-000000000000', role: 'ADMIN' },
-        {
-          email: account.email,
-          name: account.name,
-          role: account.role,
-          password,
-        },
-      );
+      // System-initiated: audited as SYSTEM, not attributed to a staff member.
+      const created_account = await users.create(null, {
+        email: account.email,
+        name: account.name,
+        role: account.role,
+        password,
+      });
       actorId ??= created_account.id;
       created.push({ email: account.email, role: account.role, password });
     }

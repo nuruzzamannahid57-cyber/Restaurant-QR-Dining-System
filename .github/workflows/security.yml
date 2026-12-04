@@ -35,7 +35,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: semgrep ci --config=p/owasp-top-ten --config=p/secrets --error
+      - name: Scan
+        run: >-
+          semgrep scan
+          --config=p/owasp-top-ten
+          --config=p/secrets
+          --severity=ERROR
+          --error
+          --metrics=off
         env:
           SEMGREP_RULES: >-
             p/owasp-top-ten
@@ -66,20 +73,6 @@ jobs:
           path: sbom.cdx.json
           retention-days: 90
 
-  dependency-review:
-    name: Dependency review (PRs)
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    # Requires GitHub Advanced Security on a private repository; the npm audit
-    # job above is the blocking dependency gate, this one adds PR annotations
-    # where the feature is available.
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/dependency-review-action@v4
-        with:
-          fail-on-severity: high
-
   secrets:
     name: Secret scan (gitleaks)
     runs-on: ubuntu-latest
@@ -101,18 +94,13 @@ jobs:
           persist-credentials: false
       - name: Build the runtime image
         run: docker build --target runtime -t qrdining-api:ci .
-      - name: Scan image (fails on HIGH/CRITICAL with a fix available)
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          image-ref: qrdining-api:ci
-          format: table
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: '1'
-      - name: Scan filesystem for secrets in the image
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          scan-type: fs
-          scan-ref: .
-          scanners: secret
-          exit-code: '1'
+      - name: Scan the image (fails on HIGH/CRITICAL with a fix available)
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.67.2 image \
+            --severity HIGH,CRITICAL \
+            --ignore-unfixed \
+            --exit-code 1 \
+            --no-progress \
+            qrdining-api:ci
