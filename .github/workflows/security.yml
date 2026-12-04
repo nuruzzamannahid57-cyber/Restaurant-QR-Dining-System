@@ -115,6 +115,9 @@ jobs:
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: ${{ runner.temp }}/trivy-cache
+          # A fresh key every run, restored from the latest entry: a stale
+          # vulnerability database would turn the gate into a rubber stamp, and
+          # this workflow runs far too rarely for a cache hit to matter.
           key: trivy-db-${{ github.run_id }}
           restore-keys: trivy-db-
       - name: Scan the image
@@ -134,9 +137,16 @@ jobs:
           # `--output` is a path *inside* the scanner container, so the report has to
           # be written to a mounted directory or it is discarded with the container.
           mkdir -p "${RUNNER_TEMP}/trivy-out"
+          # Run as the runner's own uid: as root the cache lands root-owned and the
+          # post-job `actions/cache` save fails on it (tar exits 2), losing the
+          # database the next run was meant to reuse. The cache lives at /cache
+          # because a non-root scanner cannot write inside /root.
           docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -e TRIVY_CACHE_DIR=/cache \
             -v /var/run/docker.sock:/var/run/docker.sock \
-            -v "${{ runner.temp }}/trivy-cache:/root/.cache/trivy" \
+            -v "${{ runner.temp }}/trivy-cache:/cache" \
             -v "${RUNNER_TEMP}/trivy-out:/out" \
             -e TRIVY_DB_REPOSITORY \
             aquasec/trivy:0.67.2 image \
