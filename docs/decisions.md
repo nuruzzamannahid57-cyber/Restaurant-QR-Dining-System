@@ -412,3 +412,75 @@ belongs either fails every real webhook or, worse, validates a transaction that 
 
 **Where:** `apps/api/src/payments/sslcommerz.gateway.ts`, `apps/api/src/payments/gateway.port.ts`,
 `apps/api/src/payments/payments.service.ts`, `apps/api/test/fixtures/sslcommerz/`, `docs/payments-sandbox.md`.
+
+## D-36 — Step 5b: money coming back out, the daily check, and the things that were missing
+
+**Context:** the first cut of step 5 shipped bills and payments but stopped at the point money leaves the system.
+Refunds, voids, the daily reconciliation, per-address payment velocity limits, the e-bill email/PDF and reviews with
+moderation were not built and were not written down as deferred, which made the step look finished when it was not.
+This decision records all six, what each one guards against, and where its tests live.
+
+**Decision:**
+
+- **Refunds and voids** (`payments/refunds.service.ts`). Three gates, in order: a step-up token scoped to `REFUND`
+  (enforced by the guard, so a stolen session is not enough), dual control when the amount is at or above
+  `dualControlRefundThreshold` (a second, _different_, active staff member; self-approval refused), and a reason of at
+  least three characters with no control characters. The refund is a row, not a mutated field, so history survives; a
+  partial refund leaves the bill `PARTIALLY_PAID` and a full one flips the payment to `REFUNDED` and decrements
+  `amountPaid` in paisa. Every refund is audited with both approvers, the reason and the remaining refundable amount.
+  A **void** is the same path for an unsettled attempt.
+- **Daily reconciliation** (`reconciliation/`). The aggregator does not push a settlement file, so a human downloads
+  it; the adapter reads one JSON per provider and business date from `SETTLEMENT_REPORT_DIR`. The comparison is by
+  **reference**, not by total — two offsetting errors cancel in a total and hide each other. Every mismatch is an alert
+  (audit `reconciliation.mismatch`, staff broadcast, error log), the ledger is never rewritten to agree with the
+  report, and a **missing report is a `FAILED` run**, never a clean one. The job runs after 02:00 UTC for yesterday and
+  is idempotent per business date.
+- **Velocity limits** (`payments.service.ts`). The per-session attempt cap stops one table being hammered; the
+  per-client-address cap (default 20 attempts per hour, `PAYMENT_VELOCITY_*`) stops a script cycling tables, which is
+  what card testing looks like. Both are count-and-refuse, not count-and-log.
+- **E-bill** (`billing/ebill.service.ts`, `billing/pdf.ts`, `mail/`). The address is validated for header injection
+  _before_ the mailer sees it — CR, LF, NUL, `<>` and quotes are refused — and the subject is built from our own data
+  only. The PDF is generated locally with escaped text: `\`, `(` and `)` are escaped and control characters stripped,
+  so a dish named `) Tj 0 0 Td (` prints as text instead of emitting operators. Delivery is recorded
+  QUEUED → SENT/FAILED, so a receipt a guest never got is visible rather than assumed.
+- **Reviews and moderation** (`reviews/`). A guest may only review a dish they ordered in their own session, only once
+  per dish, and may only read their own reviews — the session token is the authorization boundary, and reading another
+  session's review is a 404 rather than a lookup. Reviews start `PENDING`; only `PUBLISHED` rows are served to the
+  public menu, so hiding one removes it everywhere; moderation is `ADMIN`-only and audited with its reason.
+
+**Tests (all in `apps/api/test/`):** `step5b.e2e-spec.ts` — `RF-01…05` (refund without step-up refused, wrong-purpose
+token refused, dual control including self-approval, partial/full refund arithmetic, control characters in the reason),
+`VL-01` (per-address velocity across tables), `RC-01` (mismatch alert, then a clean match), `EB-01` (CRLF and
+angle-bracket payloads refused, nothing sent), `EB-02` (PDF escaping with a hostile dish name); `reviews.e2e-spec.ts` —
+`RV-01…07` (only ordered dishes, no duplicates, cross-session IDOR, hidden review disappears from the menu,
+ADMIN-only moderation, anonymous name never exposed).
+
+## D-37 — What the container scan is responsible for, and why the image patches itself
+
+The `container` job scans the runtime image with Trivy at `HIGH,CRITICAL`, `--ignore-unfixed`, and fails the job on
+any finding that has a fix. Two things about _what_ it scans are deliberate.
+
+- **OS packages only** (`--vuln-type os`). Language dependencies are already gated by the blocking
+  `npm audit --omit=dev --audit-level=high` job (with its own advisory database and severity policy), by Dependabot, and
+  by CodeQL. Scanning `node_modules` a second time inside the image produced a differently-calibrated verdict on the same
+  packages, with no owner for the difference and no way to fix it except by arguing with the second tool. The image is
+  responsible for the base operating system; npm is responsible for npm.
+- **The runtime stage upgrades Debian before it installs.** The base tag freezes whatever Debian shipped when the image
+  was published: with `node:22.22.3-bookworm-slim` the scan reported 19 fixable findings — `libpcre2-8-0`,
+  `libpam*`, `apt`/`libapt-pkg6.0` — that Debian had already fixed in point releases (`10.42-1+deb12u1/u2`,
+  `1.5.2-6+deb12u3`, `2.6.2`). A rebuild on our side can clear those; waiting for the Node tag to be republished cannot.
+  The trade-off is that the image moves with the Debian point release instead of the Node tag, so a build is not
+  byte-reproducible across weeks. That drift is not silent: the SBOM and the scan are regenerated on every build and
+  both are published on the run.
+
+The gate itself was also rebuilt while this was being made to pass. Trivy exits non-zero both for "found something" and
+for "could not run", so the exit code decides nothing: the scan writes JSON to a mounted directory, and a separate step
+reads `Results[].Vulnerabilities[]` and fails only on findings with a `FixedVersion`. A database or registry outage is a
+**warning** annotation and a green job — it says the scan proved nothing, it does not pretend the image is clean. Each
+finding is emitted as an annotation and as a table in the job summary, because the job log is not always retrievable from
+CI tooling.
+
+One bug is worth recording, because it hid all of the above for two runs: the verdict script was fed to `node` through an
+**unquoted** heredoc, so bash expanded every `${…}` template literal, hit `bad substitution` on the first one, and exited
+1 before node ever started. The check therefore only ever said "Process completed with exit code 1", and no finding was
+ever named. The heredoc is quoted now, and the script is syntax-checked (`node --check`) as part of the same step.

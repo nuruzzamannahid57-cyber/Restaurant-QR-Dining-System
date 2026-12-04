@@ -21,6 +21,11 @@ import {
 const PAYMENT_WINDOW_MINUTES = 15;
 const FRAUD_WINDOW_MINUTES = 10;
 const FRAUD_MAX_ATTEMPTS = 8;
+/*
+ * Velocity limits are per client address, across every table: card-testing walks
+ * tables, not just clicks. The numbers live in the validated environment so an
+ * operator can tighten them without a deploy of new code.
+ */
 
 export interface PaymentView {
   readonly id: string;
@@ -54,6 +59,8 @@ export interface PaymentView {
 @Injectable()
 export class PaymentsService {
   private readonly logger = new Logger(PaymentsService.name);
+  /** ip → timestamps of payment attempts inside the velocity window. */
+  private readonly ipAttempts = new Map<string, number[]>();
 
   constructor(
     @Inject(DB) private readonly db: Db,
@@ -74,7 +81,7 @@ export class PaymentsService {
       splitShareIndex?: number | null;
       splitShareCount?: number | null;
     },
-    options: { returnUrl?: string; failUrl?: string; cancelUrl?: string } = {},
+    options: { returnUrl?: string; failUrl?: string; cancelUrl?: string; ip?: string | null } = {},
   ): Promise<PaymentView> {
     const billView = await this.billing.forSession(sessionId, tableId);
     const bill = (await this.db.bills.byId(billView.id)) as BillRow;
@@ -88,6 +95,8 @@ export class PaymentsService {
       : billView.balanceDue;
     if (toPaisa(amount) <= 0)
       throw new ApiError('BILL_ALREADY_PAID', 'There is nothing left to pay.');
+
+    this.enforceVelocity(options.ip ?? null);
 
     const existing = await this.db.payments.byIdempotencyKey(body.idempotencyKey);
     if (existing) {
@@ -441,6 +450,28 @@ export class PaymentsService {
       status: fullyPaid ? 'PAID' : 'PARTIALLY_PAID',
       paidAt: fullyPaid ? new Date() : bill.paidAt,
     });
+  }
+
+  /**
+   * Velocity limit across tables. The per-session cap stops a guest hammering one
+   * bill; this stops a script cycling tables (or a stolen token list) from turning
+   * the venue into a card-testing proxy. Counted per client address, sliding hour.
+   */
+  private enforceVelocity(ip: string | null): void {
+    if (!ip) return;
+    const now = Date.now();
+    const { windowMinutes, maxAttempts } = this.config.all.paymentVelocity;
+    const windowStart = now - windowMinutes * 60_000;
+    const hits = (this.ipAttempts.get(ip) ?? []).filter((at) => at >= windowStart);
+    if (hits.length >= maxAttempts) {
+      this.logger.warn('payment velocity limit hit', { attempts: hits.length });
+      throw new ApiError(
+        'PAYMENT_LIMIT_EXCEEDED',
+        'Too many payment attempts from this device. Ask a waiter for help.',
+      );
+    }
+    hits.push(now);
+    this.ipAttempts.set(ip, hits);
   }
 
   private async enforceFraudLimits(sessionId: string): Promise<void> {

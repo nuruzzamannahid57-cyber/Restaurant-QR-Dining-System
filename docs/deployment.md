@@ -265,3 +265,13 @@ Register the IPN URL in the SSLCommerz merchant panel as
 `https://api.<domain>/payments/webhooks/sslcommerz`. See `docs/payments-sandbox.md` for the
 manual sandbox walkthrough, and D-34/D-35 in `docs/decisions.md` for why the choice fails
 closed and how `val_id` differs from `tran_id`.
+
+### Reconciliation and velocity
+
+- `SETTLEMENT_REPORT_DIR` — where the daily settlement downloads live, one file per
+  provider and business date (`sslcommerz-2026-01-31.json`, `{"lines":[{reference, amount, currency}]}`).
+  The 02:00 UTC job reconciles yesterday and alerts on any reference-level mismatch; a missing
+  file is a `FAILED` run with an alert, never a clean one. Admins can also paste a report into
+  `POST /admin/reconciliation/run`.
+- `PAYMENT_VELOCITY_WINDOW_MINUTES` / `PAYMENT_VELOCITY_MAX_ATTEMPTS` — per client address,
+  across tables. Tighten these if card testing is suspected; the per-session cap is separate.

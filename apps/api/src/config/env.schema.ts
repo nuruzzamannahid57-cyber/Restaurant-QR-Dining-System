@@ -63,6 +63,7 @@ export interface AppConfig {
   readonly totpIssuer: string;
   readonly adminIpAllowlistEnabled: boolean;
   readonly payments: PaymentsConfig;
+  readonly paymentVelocity: { readonly windowMinutes: number; readonly maxAttempts: number };
 }
 
 export class ConfigValidationError extends Error {
@@ -200,6 +201,8 @@ const envSchema = z.object({
   SSLCOMMERZ_STORE_ID: z.string().optional(),
   SSLCOMMERZ_STORE_PASSWORD: z.string().optional(),
   SSLCOMMERZ_SANDBOX: booleanish(undefined),
+  PAYMENT_VELOCITY_WINDOW_MINUTES: intFromEnv(60, 1, 1440),
+  PAYMENT_VELOCITY_MAX_ATTEMPTS: intFromEnv(20, 1, 1000),
   PAYMENT_RETURN_BASE_URL: z.string().optional(),
 });
 
@@ -424,5 +427,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     totpIssuer: e.TOTP_ISSUER,
     adminIpAllowlistEnabled: e.ADMIN_IP_ALLOWLIST_ENABLED ?? false,
     payments,
+    paymentVelocity: {
+      windowMinutes: e.PAYMENT_VELOCITY_WINDOW_MINUTES,
+      maxAttempts: e.PAYMENT_VELOCITY_MAX_ATTEMPTS,
+    },
   });
 }

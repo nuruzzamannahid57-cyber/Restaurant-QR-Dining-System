@@ -2,6 +2,8 @@ import type { BillStatus, PaymentMethod, PaymentStatus, SplitType } from '@qrdin
 
 /** Rows for bills, payments, webhook replay records and reviews (step 5). */
 
+export type ReviewCreateData = Omit<ReviewRow, 'id' | 'createdAt'>;
+
 export interface BillRow {
   id: string;
   sessionId: string;
@@ -86,3 +88,55 @@ export interface ReviewRow {
   moderatedAt: Date | null;
   createdAt: Date;
 }
+
+export interface RefundRow {
+  id: string;
+  paymentId: string;
+  billId: string;
+  amount: string;
+  reason: string;
+  status: 'REQUESTED' | 'APPROVED' | 'REJECTED' | 'PROCESSED';
+  requestedById: string;
+  approvedById: string | null;
+  secondApproverId: string | null;
+  mfaVerified: boolean;
+  providerReference: string | null;
+  processedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export type RefundCreateData = Omit<RefundRow, 'id' | 'createdAt' | 'updatedAt'>;
+export type RefundUpdateData = Partial<Omit<RefundRow, 'id' | 'createdAt' | 'updatedAt'>>;
+
+export interface BillEmailRow {
+  id: string;
+  billId: string;
+  email: string;
+  status: 'QUEUED' | 'SENT' | 'FAILED';
+  provider: string | null;
+  providerMessageId: string | null;
+  consentAt: Date | null;
+  error: string | null;
+  sentAt: Date | null;
+  createdAt: Date;
+}
+
+export type BillEmailCreateData = Omit<BillEmailRow, 'id' | 'createdAt'>;
+
+export interface ReconciliationRow {
+  id: string;
+  businessDate: Date;
+  provider: 'SSLCOMMERZ' | 'AAMARPAY' | 'MOCK' | 'NONE';
+  expectedAmount: string;
+  settledAmount: string;
+  currency: string;
+  paymentCount: number;
+  mismatchCount: number;
+  status: 'RUNNING' | 'MATCHED' | 'MISMATCH' | 'FAILED';
+  details: unknown;
+  startedAt: Date;
+  finishedAt: Date | null;
+}
+
+export type ReconciliationCreateData = Omit<ReconciliationRow, 'id' | 'startedAt'>;

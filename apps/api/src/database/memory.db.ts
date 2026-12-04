@@ -54,6 +54,17 @@ import {
   UserRow,
   UserUpdateData,
 } from './db.types';
+import {
+  BillEmailCreateData,
+  BillEmailRow,
+  ReconciliationCreateData,
+  ReconciliationRow,
+  RefundCreateData,
+  RefundRow,
+  RefundUpdateData,
+  ReviewCreateData,
+  ReviewRow,
+} from './billing.types';
 
 export interface MemoryDbSeed {
   users?: readonly UserRow[];
@@ -86,6 +97,10 @@ export class MemoryDb implements Db {
   private readonly spicyOptionRows = new Map<string, SpicyOptionRow>();
   private readonly addOnRows = new Map<string, AddOnRow>();
   private readonly menuItemAddOnLinks: { menuItemId: string; addOnId: string }[] = [];
+  private readonly refundRows = new Map<string, RefundRow>();
+  private readonly billEmailRows = new Map<string, BillEmailRow>();
+  private readonly reviewRows = new Map<string, ReviewRow>();
+  private readonly reconciliationRows = new Map<string, ReconciliationRow>();
   private readonly orderRows = new Map<string, OrderRow>();
   private readonly orderItemRows = new Map<string, OrderItemRow>();
   private readonly orderItemAddOnRows = new Map<string, OrderItemAddOnRow>();
@@ -708,6 +723,115 @@ export class MemoryDb implements Db {
 
   // ── billing and payments ────────────────────────────────────────────
 
+  readonly refundsApi = {
+    create: async (data: RefundCreateData): Promise<RefundRow> => {
+      const now = new Date();
+      const row: RefundRow = { ...data, id: randomUUID(), createdAt: now, updatedAt: now };
+      this.refundRows.set(row.id, row);
+      return clone(row);
+    },
+    byId: async (id: string): Promise<RefundRow | null> => clone(this.refundRows.get(id)),
+    listByPayment: async (paymentId: string): Promise<RefundRow[]> =>
+      [...this.refundRows.values()]
+        .filter((row) => row.paymentId === paymentId)
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+        .map(clone),
+    update: async (id: string, patch: RefundUpdateData): Promise<RefundRow> => {
+      const row = this.refundRows.get(id);
+      if (!row) throw new DatabaseNotFound('Refund');
+      Object.assign(row, patch, { updatedAt: new Date() });
+      return clone(row);
+    },
+  };
+
+  readonly billEmailsApi = {
+    create: async (data: BillEmailCreateData): Promise<BillEmailRow> => {
+      const row: BillEmailRow = { ...data, id: randomUUID(), createdAt: new Date() };
+      this.billEmailRows.set(row.id, row);
+      return clone(row);
+    },
+    byId: async (id: string): Promise<BillEmailRow | null> => clone(this.billEmailRows.get(id)),
+    listByBill: async (billId: string): Promise<BillEmailRow[]> =>
+      [...this.billEmailRows.values()].filter((row) => row.billId === billId).map(clone),
+    update: async (
+      id: string,
+      patch: Partial<Omit<BillEmailRow, 'id' | 'createdAt'>>,
+    ): Promise<BillEmailRow> => {
+      const row = this.billEmailRows.get(id);
+      if (!row) throw new DatabaseNotFound('BillEmail');
+      Object.assign(row, patch);
+      return clone(row);
+    },
+  };
+
+  readonly reviewsApi = {
+    create: async (data: ReviewCreateData): Promise<ReviewRow> => {
+      const row: ReviewRow = { ...data, id: randomUUID(), createdAt: new Date() };
+      this.reviewRows.set(row.id, row);
+      return clone(row);
+    },
+    byId: async (id: string): Promise<ReviewRow | null> => clone(this.reviewRows.get(id)),
+    bySession: async (sessionId: string): Promise<ReviewRow[]> =>
+      [...this.reviewRows.values()]
+        .filter((row) => row.sessionId === sessionId)
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+        .map(clone),
+    listByStatus: async (status: ReviewRow['status'], limit: number): Promise<ReviewRow[]> =>
+      [...this.reviewRows.values()]
+        .filter((row) => row.status === status)
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+        .slice(0, limit)
+        .map(clone),
+    listPublishedForMenuItem: async (menuItemId: string, limit: number): Promise<ReviewRow[]> =>
+      [...this.reviewRows.values()]
+        .filter((row) => row.menuItemId === menuItemId && row.status === 'PUBLISHED')
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+        .slice(0, limit)
+        .map(clone),
+    update: async (
+      id: string,
+      patch: Partial<Omit<ReviewRow, 'id' | 'createdAt'>>,
+    ): Promise<ReviewRow> => {
+      const row = this.reviewRows.get(id);
+      if (!row) throw new DatabaseNotFound('Review');
+      Object.assign(row, patch);
+      return clone(row);
+    },
+  };
+
+  readonly reconciliationApi = {
+    forDate: async (
+      businessDate: Date,
+      provider: ReconciliationRow['provider'],
+    ): Promise<ReconciliationRow | null> => {
+      for (const row of this.reconciliationRows.values()) {
+        if (row.provider === provider && row.businessDate.getTime() === businessDate.getTime()) {
+          return clone(row);
+        }
+      }
+      return null;
+    },
+    create: async (data: ReconciliationCreateData): Promise<ReconciliationRow> => {
+      const row: ReconciliationRow = { ...data, id: randomUUID(), startedAt: new Date() };
+      this.reconciliationRows.set(row.id, row);
+      return clone(row);
+    },
+    update: async (
+      id: string,
+      patch: Partial<Omit<ReconciliationRow, 'id'>>,
+    ): Promise<ReconciliationRow> => {
+      const row = this.reconciliationRows.get(id);
+      if (!row) throw new DatabaseNotFound('ReconciliationRun');
+      Object.assign(row, patch);
+      return clone(row);
+    },
+    listRecent: async (limit: number): Promise<ReconciliationRow[]> =>
+      [...this.reconciliationRows.values()]
+        .sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime())
+        .slice(0, limit)
+        .map(clone),
+  };
+
   readonly billsApi = {
     create: async (data: BillCreateData): Promise<BillRow> => {
       for (const row of this.billRows.values()) {
@@ -760,6 +884,21 @@ export class MemoryDb implements Db {
       }
       return null;
     },
+    listSettledBetween: async (
+      from: Date,
+      to: Date,
+      gateway: PaymentRow['gateway'],
+    ): Promise<PaymentRow[]> =>
+      [...this.paymentRows.values()]
+        .filter(
+          (row) =>
+            row.status === 'SUCCESS' &&
+            row.gateway === gateway &&
+            row.paidAt !== null &&
+            row.paidAt >= from &&
+            row.paidAt < to,
+        )
+        .map(clone),
     listBySession: async (sessionId: string): Promise<PaymentRow[]> =>
       [...this.paymentRows.values()]
         .filter((row) => row.sessionId === sessionId)
@@ -845,6 +984,10 @@ export class MemoryDb implements Db {
   readonly waiterCalls = this.waiterCallsApi;
   readonly uploads = this.uploadsApi;
   readonly bills = this.billsApi;
+  readonly refunds = this.refundsApi;
+  readonly billEmails = this.billEmailsApi;
+  readonly reviews = this.reviewsApi;
+  readonly reconciliation = this.reconciliationApi;
   readonly payments = this.paymentsApi;
   readonly webhookEvents = this.webhookEventsApi;
   readonly lifecycle = this.lifecycleApi;

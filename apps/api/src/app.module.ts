@@ -23,6 +23,8 @@ import { MenuModule } from './menu/menu.module';
 import { BillingModule } from './billing/billing.module';
 import { OrdersModule } from './orders/orders.module';
 import { PaymentsModule } from './payments/payments.module';
+import { ReconciliationModule } from './reconciliation/reconciliation.module';
+import { ReviewsModule } from './reviews/reviews.module';
 import { RealtimeModule } from './realtime/realtime.module';
 import { UploadsModule } from './uploads/uploads.module';
 import { UsersModule } from './users/users.module';
@@ -58,6 +60,8 @@ const globalGuards: Provider[] = [
     BillingModule,
     OrdersModule,
     PaymentsModule,
+    ReconciliationModule,
+    ReviewsModule,
     RealtimeModule,
     UploadsModule,
     UsersModule,

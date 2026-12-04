@@ -106,14 +106,128 @@ jobs:
         with:
           persist-credentials: false
       - name: Build the runtime image
-        run: docker build --target runtime -t qrdining-api:ci .
-      - name: Scan the image (fails on HIGH/CRITICAL with a fix available)
         run: |
+          docker build --target runtime -t qrdining-api:ci . || {
+            echo "::error title=The runtime image did not build::docker build failed; see the step log."
+            exit 1
+          }
+      - name: Cache the vulnerability database
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/trivy-cache
+          # A fresh key every run, restored from the latest entry: a stale
+          # vulnerability database would turn the gate into a rubber stamp, and
+          # this workflow runs far too rarely for a cache hit to matter.
+          key: trivy-db-${{ github.run_id }}
+          restore-keys: trivy-db-
+      - name: Scan the image
+        id: scan
+        # OS packages only. Language dependencies are covered by the blocking
+        # `npm audit --omit=dev --audit-level=high` job and by Dependabot, with a
+        # database and severity policy tuned to npm; scanning node_modules here as
+        # well duplicates that signal with a different verdict and no owner.
+        env:
+          # The default DB path goes through a Google-hosted mirror that rate-limits
+          # shared runners (HTTP 429), which fails the scan for reasons that have
+          # nothing to do with this repository. Read the DB straight from the
+          # project's own registry instead.
+          TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db
+        run: |
+          set +e
+          # `--output` is a path *inside* the scanner container, so the report has to
+          # be written to a mounted directory or it is discarded with the container.
+          mkdir -p "${RUNNER_TEMP}/trivy-out"
+          # The scanner needs the Docker socket to read the image, and the socket is
+          # root-only, so this container runs as root. Its cache therefore lands
+          # root-owned; the permissions are opened up below, or the post-job
+          # `actions/cache` save fails on it (tar exits 2) and the next run
+          # re-downloads the database it was supposed to reuse.
           docker run --rm \
             -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "${{ runner.temp }}/trivy-cache:/root/.cache/trivy" \
+            -v "${RUNNER_TEMP}/trivy-out:/out" \
+            -e TRIVY_DB_REPOSITORY \
             aquasec/trivy:0.67.2 image \
             --severity HIGH,CRITICAL \
             --ignore-unfixed \
-            --exit-code 1 \
+            --vuln-type os \
+            --format json \
+            --output /out/trivy.json \
             --no-progress \
-            qrdining-api:ci
+            --timeout 15m \
+            qrdining-api:ci 2>&1 | tee /tmp/trivy.log
+          # Trivy exits non-zero both for findings *and* for its own failures, so the
+          # verdict is decided by the report in the next step, not by this code.
+          echo "trivy exit code: ${PIPESTATUS[0]}"
+          sudo chmod -R a+rX "${RUNNER_TEMP}/trivy-cache" || true
+      - name: Decide the verdict from the report
+        # A finding here must fail the job; an outage of the database or the
+        # registry must not look like one. The JSON report is the discriminator.
+        env:
+          REPORT: ${{ runner.temp }}/trivy-out/trivy.json
+        run: |
+          # Quoted heredoc on purpose: the script is full of `${...}` template
+          # literals, and an unquoted heredoc makes bash try to expand them.
+          node - <<'JS'
+          process.on('uncaughtException', (error) => {
+            console.log(`::error title=The Trivy verdict script crashed::${error.message}`);
+            process.exit(1);
+          });
+          const fs = require('node:fs');
+          const report = process.env.REPORT;
+          const log = fs.existsSync('/tmp/trivy.log') ? fs.readFileSync('/tmp/trivy.log', 'utf8') : '';
+          const summary = process.env.GITHUB_STEP_SUMMARY;
+
+          if (!fs.existsSync(report)) {
+            if (/failed to download vulnerability DB|DB error|unable to initialize/i.test(log)) {
+              console.log('::warning title=Trivy vulnerability DB unavailable::The scan did not run (registry/DB outage), so this job proves nothing about the image. Re-run it before release.');
+              process.exit(0);
+            }
+            console.log('::error title=Trivy produced no report::The scanner ran but wrote no JSON. See the step log.');
+            process.exit(1);
+          }
+
+          const parsed = JSON.parse(fs.readFileSync(report, 'utf8'));
+          const findings = [];
+          for (const result of parsed.Results ?? []) {
+            for (const vuln of result.Vulnerabilities ?? []) {
+              if (vuln.FixedVersion) findings.push({ target: result.Target, ...vuln });
+            }
+          }
+
+          console.log(`::notice title=Trivy report read::${parsed.Results?.length ?? 0} target(s), ${findings.length} finding(s) with a fix available`);
+
+          if (findings.length === 0) {
+            fs.appendFileSync(summary, '## Trivy: no HIGH/CRITICAL findings with a fix available\n');
+            process.exit(0);
+          }
+
+          // Surface each finding as an annotation *and* in the job summary: the job
+          // log is not always retrievable from a script, annotations are.
+          for (const finding of findings.slice(0, 20)) {
+            console.log(
+              `::error title=${finding.VulnerabilityID}::${finding.VulnerabilityID} ${finding.PkgName} ${finding.InstalledVersion} fixed in ${finding.FixedVersion} (${finding.Target})`,
+            );
+          }
+          const rows = findings
+            .map(
+              (f) =>
+                `| ${f.VulnerabilityID} | ${f.Severity} | ${f.PkgName} | ${f.InstalledVersion} | ${f.FixedVersion} | ${f.Target} |`,
+            )
+            .join('\n');
+          fs.appendFileSync(
+            summary,
+            `## Trivy: ${findings.length} HIGH/CRITICAL finding(s) with a fix available\n\n| CVE | Severity | Package | Installed | Fixed in | Image layer |\n|---|---|---|---|---|---|\n${rows}\n`,
+          );
+          process.exit(1);
+          JS
+      - name: Keep the scanner report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: trivy-report
+          path: |
+            ${{ runner.temp }}/trivy-out/trivy.json
+            /tmp/trivy.log
+          retention-days: 14
+          if-no-files-found: ignore

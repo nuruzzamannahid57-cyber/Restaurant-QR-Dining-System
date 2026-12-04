@@ -100,7 +100,10 @@ export const ERROR_CODES = {
   WEBHOOK_SIGNATURE_INVALID: { status: 401, title: 'Unauthorized' },
   WEBHOOK_REPLAYED: { status: 200, title: 'OK' },
   REFUND_NOT_ALLOWED: { status: 409, title: 'Conflict' },
+  REVIEW_NOT_ALLOWED: { status: 422, title: 'Validation Failed' },
   REVIEW_ALREADY_SUBMITTED: { status: 409, title: 'Conflict' },
+  EMAIL_INVALID: { status: 422, title: 'Validation Failed' },
+  EMAIL_SEND_FAILED: { status: 502, title: 'Bad Gateway' },
   EMAIL_HEADER_INVALID: { status: 422, title: 'Validation Failed' },
 } as const satisfies Record<string, ErrorDefinition>;
 
