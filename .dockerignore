@@ -1,3 +1,4 @@
+# Build context for the API image.
 **/node_modules
 **/dist
 **/coverage
@@ -12,4 +13,8 @@
 *.md
 !README.md
 docs
-apps/web
+
+# apps/web is not part of this image, but npm workspaces needs its manifest to
+# resolve the workspace graph during `npm ci`.
+apps/web/*
+!apps/web/package.json
