@@ -454,3 +454,33 @@ token refused, dual control including self-approval, partial/full refund arithme
 angle-bracket payloads refused, nothing sent), `EB-02` (PDF escaping with a hostile dish name); `reviews.e2e-spec.ts` —
 `RV-01…07` (only ordered dishes, no duplicates, cross-session IDOR, hidden review disappears from the menu,
 ADMIN-only moderation, anonymous name never exposed).
+
+## D-37 — What the container scan is responsible for, and why the image patches itself
+
+The `container` job scans the runtime image with Trivy at `HIGH,CRITICAL`, `--ignore-unfixed`, and fails the job on
+any finding that has a fix. Two things about _what_ it scans are deliberate.
+
+- **OS packages only** (`--vuln-type os`). Language dependencies are already gated by the blocking
+  `npm audit --omit=dev --audit-level=high` job (with its own advisory database and severity policy), by Dependabot, and
+  by CodeQL. Scanning `node_modules` a second time inside the image produced a differently-calibrated verdict on the same
+  packages, with no owner for the difference and no way to fix it except by arguing with the second tool. The image is
+  responsible for the base operating system; npm is responsible for npm.
+- **The runtime stage upgrades Debian before it installs.** The base tag freezes whatever Debian shipped when the image
+  was published: with `node:22.22.3-bookworm-slim` the scan reported 19 fixable findings — `libpcre2-8-0`,
+  `libpam*`, `apt`/`libapt-pkg6.0` — that Debian had already fixed in point releases (`10.42-1+deb12u1/u2`,
+  `1.5.2-6+deb12u3`, `2.6.2`). A rebuild on our side can clear those; waiting for the Node tag to be republished cannot.
+  The trade-off is that the image moves with the Debian point release instead of the Node tag, so a build is not
+  byte-reproducible across weeks. That drift is not silent: the SBOM and the scan are regenerated on every build and
+  both are published on the run.
+
+The gate itself was also rebuilt while this was being made to pass. Trivy exits non-zero both for "found something" and
+for "could not run", so the exit code decides nothing: the scan writes JSON to a mounted directory, and a separate step
+reads `Results[].Vulnerabilities[]` and fails only on findings with a `FixedVersion`. A database or registry outage is a
+**warning** annotation and a green job — it says the scan proved nothing, it does not pretend the image is clean. Each
+finding is emitted as an annotation and as a table in the job summary, because the job log is not always retrievable from
+CI tooling.
+
+One bug is worth recording, because it hid all of the above for two runs: the verdict script was fed to `node` through an
+**unquoted** heredoc, so bash expanded every `${…}` template literal, hit `bad substitution` on the first one, and exited
+1 before node ever started. The check therefore only ever said "Process completed with exit code 1", and no finding was
+ever named. The heredoc is quoted now, and the script is syntax-checked (`node --check`) as part of the same step.
