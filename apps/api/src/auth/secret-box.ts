@@ -9,6 +9,9 @@ import { createCipheriv, createDecipheriv, randomBytes, timingSafeEqual } from '
  * environment (a KMS-held key in production, per D-21), never in the database, so
  * a database dump alone does not let an attacker mint valid TOTP codes.
  */
+/** 128-bit GCM tag — the length the envelope format records and verifies. */
+const TAG_LENGTH = 16;
+
 export class SecretBox {
   private static readonly VERSION = 'v1';
   private static readonly AAD = Buffer.from('qrdining:mfa-secret:v1', 'utf8');
@@ -21,7 +24,9 @@ export class SecretBox {
 
   encrypt(plaintext: string): string {
     const iv = randomBytes(12);
-    const cipher = createCipheriv('aes-256-gcm', this.key, iv);
+    // GCM's tag length is pinned explicitly: without it an implementation may
+    // accept a truncated tag, which is forgeable (Semgrep: gcm-no-tag-length).
+    const cipher = createCipheriv('aes-256-gcm', this.key, iv, { authTagLength: TAG_LENGTH });
     cipher.setAAD(SecretBox.AAD);
     const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
     const tag = cipher.getAuthTag();
@@ -42,7 +47,7 @@ export class SecretBox {
     const tag = Buffer.from(parts[2] as string, 'base64url');
     const ciphertext = Buffer.from(parts[3] as string, 'base64url');
     if (iv.length !== 12 || tag.length !== 16) throw new Error('Malformed secret envelope');
-    const decipher = createDecipheriv('aes-256-gcm', this.key, iv);
+    const decipher = createDecipheriv('aes-256-gcm', this.key, iv, { authTagLength: TAG_LENGTH });
     decipher.setAAD(SecretBox.AAD);
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');

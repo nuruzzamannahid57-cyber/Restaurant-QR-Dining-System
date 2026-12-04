@@ -112,12 +112,13 @@ trailing comment. A tag (`@v4`) is a movable pointer: whoever can retag or compr
 action's repository can change what runs in our pipeline without touching our code. A SHA
 cannot be moved.
 
-| Action                                  | Pinned SHA                                 | Version | Re-verify with                                                              |
-| --------------------------------------- | ------------------------------------------ | ------- | --------------------------------------------------------------------------- |
-| `actions/checkout`                      | `11d5960a326750d5838078e36cf38b85af677262` | v4.4.0  | `git ls-remote https://github.com/actions/checkout refs/tags/v4.4.0`        |
-| `actions/setup-node`                    | `49933ea5288caeca8642d1e84afbd3f7d6820020` | v4.4.0  | `git ls-remote https://github.com/actions/setup-node refs/tags/v4.4.0`      |
-| `actions/upload-artifact`               | `ea165f8d65b6e75b540449e92b4886f43607fa02` | v4.6.2  | `git ls-remote https://github.com/actions/upload-artifact refs/tags/v4.6.2` |
-| `github/codeql-action/init` + `analyze` | `e0e3dcbcfb87d699a50135fa81515a2f98d6cb3a` | v3.39.5 | `git ls-remote https://github.com/github/codeql-action refs/tags/v3.39.5`   |
+| Action                                  | Pinned SHA                                 | Version                 | Re-verify with                                                               |
+| --------------------------------------- | ------------------------------------------ | ----------------------- | ---------------------------------------------------------------------------- |
+| `actions/checkout`                      | `11d5960a326750d5838078e36cf38b85af677262` | v4.4.0                  | `git ls-remote https://github.com/actions/checkout refs/tags/v4.4.0`         |
+| `actions/setup-node`                    | `49933ea5288caeca8642d1e84afbd3f7d6820020` | v4.4.0                  | `git ls-remote https://github.com/actions/setup-node refs/tags/v4.4.0`       |
+| `actions/upload-artifact`               | `ea165f8d65b6e75b540449e92b4886f43607fa02` | v4.6.2                  | `git ls-remote https://github.com/actions/upload-artifact refs/tags/v4.6.2`  |
+| `github/codeql-action/init` + `analyze` | `e0e3dcbcfb87d699a50135fa81515a2f98d6cb3a` | v3.39.5                 | `git ls-remote https://github.com/github/codeql-action refs/tags/v3.39.5`    |
+| `actions/cache`                         | `5a3ec84eff668545956fd18022155c47e93e2684` | v4.2.3 (Trivy DB cache) | `git ls-remote --tags https://github.com/actions/cache.git refs/tags/v4.2.3` |
 
 Each command prints `<sha>\t<ref>`; the left-hand SHA must equal the pin. Both
 CodeQL steps must point at the **same** SHA — CodeQL refuses a run whose `init` and

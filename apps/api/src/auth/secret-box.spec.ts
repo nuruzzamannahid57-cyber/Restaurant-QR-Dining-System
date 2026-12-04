@@ -36,6 +36,21 @@ describe('SecretBox (AES-256-GCM, D-09)', () => {
     expect(() => other.decrypt(encrypted)).toThrow();
   });
 
+  it('refuses a truncated authentication tag', () => {
+    // The tag length is pinned at 16 bytes on both the cipher and the decipher: a
+    // short tag is forgeable in a way a full-length one is not (Semgrep rule
+    // javascript.node-crypto.security.gcm-no-tag-length).
+    const box = new SecretBox(KEY);
+    const parts = box.encrypt('JBSWY3DPEHPK3PXP').split('.');
+    const truncated = [
+      parts[0],
+      parts[1],
+      Buffer.from('short-tag').toString('base64url'),
+      parts[3],
+    ].join('.');
+    expect(() => box.decrypt(truncated)).toThrow(/Malformed secret envelope/);
+  });
+
   it('rejects a key of the wrong length', () => {
     expect(() => new SecretBox(Buffer.alloc(16))).toThrow();
   });
