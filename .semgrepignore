@@ -1,0 +1,9 @@
+# Semgrep exclusions.
+#
+# Tests deliberately construct wrong passwords, forged tokens and fake secrets to
+# prove the controls reject them; the secret rules would (correctly, in
+# production code) flag them. Everything else is scanned.
+apps/api/test/
+apps/api/src/**/*.spec.ts
+.env.example
+docs/

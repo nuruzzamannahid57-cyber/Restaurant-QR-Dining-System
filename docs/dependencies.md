@@ -64,6 +64,21 @@ generic limiter expresses), `bcrypt`, and any SMTP/gateway SDK (later steps).
 | `prettier`               | 3.10.2 | Formatting only, no semantic opinion                                                               |
 | `typescript`             | 5.9.3  | Root copy for the shared package build                                                             |
 
+## Transitive overrides
+
+Two overrides exist because the Prisma 6.19 CLI drags in tooling with known
+advisories. Both are patch/minor-level inside `@prisma/config` (the CLI's config
+loader), none of them is on the request path, and the overrides keep
+`npm audit --omit=dev --audit-level=high` at **zero** findings.
+
+| Override              | Why                                                                                                            | Risk                                                                                                                                                             |
+| --------------------- | -------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `effect: 3.22.6`      | `@prisma/config` pins `effect@3.21.0`, which has a ReDoS in its schema-template compiler (GHSA-7589-6fvf-x4pw) | Patch-level; the API never imports `effect`                                                                                                                      |
+| `deepmerge-ts: 8.0.2` | `@prisma/config` pins `7.1.5`; the advisory (GHSA-ggr8-5vv4-36mx) is only patched from 8.0.0                   | Used only when a `prisma.config.ts` exists, which this repo does not have; if the Prisma CLI ever misbehaves, drop this override and record the advisory instead |
+
+They are removed the moment Prisma ships a release that resolves them properly —
+the Dependabot Prisma PR is the trigger to re-check.
+
 ## Version pins that are load-bearing
 
 | Pin                                 | Reason it cannot float                                                             |

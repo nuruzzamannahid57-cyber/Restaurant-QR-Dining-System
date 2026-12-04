@@ -70,6 +70,10 @@ jobs:
     name: Dependency review (PRs)
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    # Requires GitHub Advanced Security on a private repository; the npm audit
+    # job above is the blocking dependency gate, this one adds PR annotations
+    # where the feature is available.
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/dependency-review-action@v4

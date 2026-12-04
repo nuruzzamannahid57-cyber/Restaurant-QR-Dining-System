@@ -82,7 +82,9 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-      - run: npm ci --ignore-scripts
+      # NODE_ENV=production (set for the runtime steps below) makes npm omit
+      # devDependencies, which includes tsc and the Prisma CLI this job needs.
+      - run: npm ci --include=dev --ignore-scripts
       - run: npm run build -w @qrdining/shared
       - name: Generate throwaway secrets for this run
         run: |
