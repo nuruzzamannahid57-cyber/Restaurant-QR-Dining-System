@@ -45,7 +45,16 @@ ENV NODE_ENV=production \
 
 # openssl is required by the Prisma engine; ca-certificates for outbound TLS
 # (breach check, mail, payment gateways).
+#
+# The base tag freezes whatever Debian had when it was published, so the image is
+# also brought up to the current security updates here. Without the upgrade the
+# container scan keeps reporting CVEs (libpcre2, libpam, apt) that Debian fixed
+# weeks ago — findings a rebuild on our side can clear, unlike the base image's own
+# state. This makes the image move with the Debian point release rather than the
+# Node tag; the SBOM and the scan are regenerated on every build, so that drift is
+# visible in CI rather than hidden.
 RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends openssl ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
