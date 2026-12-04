@@ -2,7 +2,42 @@ import { randomUUID } from 'node:crypto';
 import { StaffRole } from '@qrdining/shared';
 import { defaultSettings } from '../settings/defaults';
 import { DatabaseConflict, DatabaseNotFound } from './errors';
-import { Db, AuditListQuery, UserListQuery } from './db.port';
+import {
+  AddOnCreateData,
+  AddOnUpdateData,
+  AuditListQuery,
+  CategoryCreateData,
+  CategoryUpdateData,
+  Db,
+  MenuItemCreateData,
+  MenuItemUpdateData,
+  OrderCreateData,
+  SeatingRequestCreateData,
+  SeatingRequestUpdateData,
+  SessionCreateData,
+  SessionUpdateData,
+  TableCreateData,
+  TableUpdateData,
+  UploadCreateData,
+  UserListQuery,
+  WaiterCallCreateData,
+} from './db.port';
+import {
+  AddOnRow,
+  CategoryRow,
+  MenuItemRow,
+  OrderItemAddOnRow,
+  OrderItemRow,
+  OrderRow,
+  OrderStatusEventRow,
+  OrderWithItems,
+  SeatingRequestRow,
+  SessionRow,
+  SpicyOptionRow,
+  TableRow,
+  UploadRow,
+  WaiterCallRow,
+} from './step4.types';
 import {
   AuditAppendData,
   AuditLogRow,
@@ -38,6 +73,20 @@ export class MemoryDb implements Db {
   private readonly refreshTokenRows = new Map<string, RefreshTokenRow>();
   private readonly recoveryCodeRows = new Map<string, MfaRecoveryCodeRow>();
   private readonly auditRows: AuditLogRow[] = [];
+  private readonly tableRows = new Map<string, TableRow>();
+  private readonly sessionRows = new Map<string, SessionRow>();
+  private readonly seatingRequestRows = new Map<string, SeatingRequestRow>();
+  private readonly categoryRows = new Map<string, CategoryRow>();
+  private readonly menuItemRows = new Map<string, MenuItemRow>();
+  private readonly spicyOptionRows = new Map<string, SpicyOptionRow>();
+  private readonly addOnRows = new Map<string, AddOnRow>();
+  private readonly menuItemAddOnLinks: { menuItemId: string; addOnId: string }[] = [];
+  private readonly orderRows = new Map<string, OrderRow>();
+  private readonly orderItemRows = new Map<string, OrderItemRow>();
+  private readonly orderItemAddOnRows = new Map<string, OrderItemAddOnRow>();
+  private readonly orderStatusEvents: OrderStatusEventRow[] = [];
+  private readonly waiterCallRows = new Map<string, WaiterCallRow>();
+  private readonly uploadRows = new Map<string, UploadRow>();
   private settingsRow: SettingsRow;
   private auditSeq = 0n;
 
@@ -232,6 +281,407 @@ export class MemoryDb implements Db {
     count: async (): Promise<number> => this.auditRows.length,
   };
 
+  // ── floor ───────────────────────────────────────────────────────────
+
+  readonly tablesApi = {
+    create: async (data: TableCreateData): Promise<TableRow> => {
+      for (const row of this.tableRows.values()) {
+        if (row.number === data.number) throw new DatabaseConflict('tables_number_key');
+      }
+      const now = new Date();
+      const row: TableRow = {
+        ...data,
+        id: randomUUID(),
+        tokenIssuedAt: data.tokenIssuedAt ?? now,
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.tableRows.set(row.id, row);
+      return clone(row);
+    },
+    byId: async (id: string): Promise<TableRow | null> => clone(this.tableRows.get(id)),
+    byNumber: async (number: number): Promise<TableRow | null> => {
+      for (const row of this.tableRows.values()) if (row.number === number) return clone(row);
+      return null;
+    },
+    byToken: async (token: string): Promise<TableRow | null> => {
+      for (const row of this.tableRows.values()) if (row.token === token) return clone(row);
+      return null;
+    },
+    list: async (): Promise<TableRow[]> =>
+      [...this.tableRows.values()].sort((a, b) => a.number - b.number).map(clone),
+    update: async (id: string, patch: TableUpdateData): Promise<TableRow> => {
+      const row = this.tableRows.get(id);
+      if (!row) throw new DatabaseNotFound('Table');
+      Object.assign(row, patch, { updatedAt: new Date() });
+      return clone(row);
+    },
+  };
+
+  readonly tableSessionsApi = {
+    create: async (data: SessionCreateData): Promise<SessionRow> => {
+      const row: SessionRow = { ...data, id: randomUUID() };
+      this.sessionRows.set(row.id, row);
+      return clone(row);
+    },
+    byId: async (id: string): Promise<SessionRow | null> => clone(this.sessionRows.get(id)),
+    activeByTable: async (tableId: string): Promise<SessionRow | null> => {
+      for (const row of this.sessionRows.values()) {
+        if (row.tableId === tableId && row.status === 'ACTIVE') return clone(row);
+      }
+      return null;
+    },
+    byClientTokenHash: async (hash: string): Promise<SessionRow | null> => {
+      for (const row of this.sessionRows.values()) {
+        if (row.clientTokenHash === hash) return clone(row);
+      }
+      return null;
+    },
+    update: async (id: string, patch: SessionUpdateData): Promise<SessionRow> => {
+      const row = this.sessionRows.get(id);
+      if (!row) throw new DatabaseNotFound('Session');
+      Object.assign(row, patch);
+      return clone(row);
+    },
+    listActive: async (now: Date): Promise<SessionRow[]> =>
+      [...this.sessionRows.values()]
+        .filter((row) => row.status === 'ACTIVE' && row.expiresAt.getTime() > now.getTime())
+        .map(clone),
+  };
+
+  readonly seatingRequestsApi = {
+    create: async (data: SeatingRequestCreateData): Promise<SeatingRequestRow> => {
+      const row: SeatingRequestRow = {
+        ...data,
+        id: randomUUID(),
+        createdAt: data.createdAt ?? new Date(),
+      };
+      this.seatingRequestRows.set(row.id, row);
+      return clone(row);
+    },
+    byId: async (id: string): Promise<SeatingRequestRow | null> => clone(this.seatingRequestRows.get(id)),
+    listPending: async (now: Date, limit: number): Promise<SeatingRequestRow[]> =>
+      [...this.seatingRequestRows.values()]
+        .filter((row) => row.status === 'PENDING' && row.expiresAt.getTime() > now.getTime())
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+        .slice(0, limit)
+        .map(clone),
+    listByTable: async (tableId: string): Promise<SeatingRequestRow[]> =>
+      [...this.seatingRequestRows.values()]
+        .filter((row) => row.tableId === tableId)
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+        .map(clone),
+    update: async (id: string, patch: SeatingRequestUpdateData): Promise<SeatingRequestRow> => {
+      const row = this.seatingRequestRows.get(id);
+      if (!row) throw new DatabaseNotFound('SeatingRequest');
+      Object.assign(row, patch);
+      return clone(row);
+    },
+  };
+
+  // ── menu ────────────────────────────────────────────────────────────
+
+  readonly categoriesApi = {
+    create: async (data: CategoryCreateData): Promise<CategoryRow> => {
+      const row: CategoryRow = {
+        id: randomUUID(),
+        sortOrder: data.sortOrder ?? 0,
+        isActive: data.isActive ?? true,
+        ...data,
+      };
+      this.categoryRows.set(row.id, row);
+      return clone(row);
+    },
+    byId: async (id: string): Promise<CategoryRow | null> => clone(this.categoryRows.get(id)),
+    list: async (): Promise<CategoryRow[]> =>
+      [...this.categoryRows.values()].sort((a, b) => a.sortOrder - b.sortOrder).map(clone),
+    update: async (id: string, patch: CategoryUpdateData): Promise<CategoryRow> => {
+      const row = this.categoryRows.get(id);
+      if (!row) throw new DatabaseNotFound('Category');
+      Object.assign(row, patch);
+      return clone(row);
+    },
+  };
+
+  readonly menuItemsApi = {
+    create: async (data: MenuItemCreateData): Promise<MenuItemRow> => {
+      const { spicyOptions, ...rest } = data;
+      const row: MenuItemRow = {
+        id: randomUUID(),
+        isAvailable: true,
+        isActive: true,
+        sortOrder: 0,
+        avgRating: '0.00',
+        reviewCount: 0,
+        ...rest,
+      };
+      this.menuItemRows.set(row.id, row);
+      for (const option of spicyOptions ?? []) {
+        this.spicyOptionRows.set(randomUUID(), {
+          id: randomUUID(),
+          menuItemId: row.id,
+          nameEn: option.nameEn,
+          nameBn: option.nameBn,
+          sortOrder: option.sortOrder ?? 0,
+          isDefault: option.isDefault ?? false,
+        });
+      }
+      return clone(row);
+    },
+    byId: async (id: string): Promise<MenuItemRow | null> => clone(this.menuItemRows.get(id)),
+    list: async (query?: { categoryId?: string; activeOnly?: boolean }): Promise<MenuItemRow[]> =>
+      [...this.menuItemRows.values()]
+        .filter((row) => (query?.categoryId ? row.categoryId === query.categoryId : true))
+        .filter((row) => (query?.activeOnly ? row.isActive : true))
+        .sort((a, b) => a.sortOrder - b.sortOrder)
+        .map(clone),
+    update: async (id: string, patch: MenuItemUpdateData): Promise<MenuItemRow> => {
+      const row = this.menuItemRows.get(id);
+      if (!row) throw new DatabaseNotFound('MenuItem');
+      Object.assign(row, patch);
+      return clone(row);
+    },
+  };
+
+  readonly spicyOptionsApi = {
+    create: async (data: Omit<SpicyOptionRow, 'id'>): Promise<SpicyOptionRow> => {
+      const row: SpicyOptionRow = { ...data, id: randomUUID() };
+      this.spicyOptionRows.set(row.id, row);
+      return clone(row);
+    },
+    byItem: async (menuItemId: string): Promise<SpicyOptionRow[]> =>
+      [...this.spicyOptionRows.values()]
+        .filter((row) => row.menuItemId === menuItemId)
+        .sort((a, b) => a.sortOrder - b.sortOrder)
+        .map(clone),
+  };
+
+  readonly addOnsApi = {
+    create: async (data: AddOnCreateData): Promise<AddOnRow> => {
+      const row: AddOnRow = {
+        id: randomUUID(),
+        isAvailable: true,
+        isActive: true,
+        ...data,
+      };
+      this.addOnRows.set(row.id, row);
+      return clone(row);
+    },
+    byId: async (id: string): Promise<AddOnRow | null> => clone(this.addOnRows.get(id)),
+    list: async (): Promise<AddOnRow[]> => [...this.addOnRows.values()].map(clone),
+    update: async (id: string, patch: AddOnUpdateData): Promise<AddOnRow> => {
+      const row = this.addOnRows.get(id);
+      if (!row) throw new DatabaseNotFound('AddOn');
+      Object.assign(row, patch);
+      return clone(row);
+    },
+    linkToItem: async (menuItemId: string, addOnId: string): Promise<void> => {
+      const exists = this.menuItemAddOnLinks.some(
+        (link) => link.menuItemId === menuItemId && link.addOnId === addOnId,
+      );
+      if (!exists) this.menuItemAddOnLinks.push({ menuItemId, addOnId });
+    },
+    listForItem: async (menuItemId: string): Promise<AddOnRow[]> => {
+      const ids = this.menuItemAddOnLinks
+        .filter((link) => link.menuItemId === menuItemId)
+        .map((link) => link.addOnId);
+      return ids
+        .map((id) => this.addOnRows.get(id))
+        .filter((row): row is AddOnRow => row !== undefined)
+        .map(clone);
+    },
+  };
+
+  // ── ordering ────────────────────────────────────────────────────────
+
+  readonly ordersApi = {
+    create: async (data: OrderCreateData): Promise<OrderWithItems> => {
+      const now = new Date();
+      const order: OrderRow = {
+        id: randomUUID(),
+        orderNumber: data.orderNumber,
+        businessDate: data.businessDate,
+        tableId: data.tableId,
+        sessionId: data.sessionId,
+        roundNumber: data.roundNumber,
+        status: data.status ?? 'PLACED',
+        notes: data.notes,
+        estimatedMinutes: data.estimatedMinutes,
+        estimatedReadyAt: data.estimatedReadyAt,
+        placedAt: now,
+        acceptedAt: null,
+        cookingAt: null,
+        readyAt: null,
+        servedAt: null,
+        cancelledAt: null,
+        cancelReason: null,
+      };
+      this.orderRows.set(order.id, order);
+
+      const items = data.items.map((item) => {
+        const row: OrderItemRow = {
+          id: randomUUID(),
+          orderId: order.id,
+          menuItemId: item.menuItemId,
+          nameEnSnapshot: item.nameEnSnapshot,
+          nameBnSnapshot: item.nameBnSnapshot,
+          unitPrice: item.unitPrice,
+          quantity: item.quantity,
+          spicyOptionId: item.spicyOptionId,
+          spicyLabelSnapshot: item.spicyLabelSnapshot,
+          specialNote: item.specialNote,
+          status: 'PLACED',
+          estimatedMinutes: item.estimatedMinutes,
+          estimatedReadyAt: item.estimatedReadyAt,
+        };
+        this.orderItemRows.set(row.id, row);
+        const addOns = item.addOns.map((addOn) => {
+          const link: OrderItemAddOnRow = {
+            id: randomUUID(),
+            orderItemId: row.id,
+            addOnId: addOn.addOnId,
+            nameEnSnapshot: addOn.nameEnSnapshot,
+            nameBnSnapshot: addOn.nameBnSnapshot,
+            unitPrice: addOn.unitPrice,
+            quantity: addOn.quantity,
+          };
+          this.orderItemAddOnRows.set(link.id, link);
+          return link;
+        });
+        return { ...row, addOns };
+      });
+
+      return clone({ ...order, items });
+    },
+
+    byId: async (id: string): Promise<OrderWithItems | null> => {
+      const order = this.orderRows.get(id);
+      return order ? clone(this.withItems(order)) : null;
+    },
+
+    bySession: async (sessionId: string): Promise<OrderWithItems[]> =>
+      [...this.orderRows.values()]
+        .filter((order) => order.sessionId === sessionId)
+        .sort((a, b) => a.placedAt.getTime() - b.placedAt.getTime())
+        .map((order) => clone(this.withItems(order))),
+
+    nextOrderNumber: async (businessDate: Date): Promise<number> => {
+      const sameDay = [...this.orderRows.values()].filter(
+        (order) => order.businessDate.getTime() === businessDate.getTime(),
+      );
+      return sameDay.reduce((max, order) => Math.max(max, order.orderNumber), 0) + 1;
+    },
+
+    update: async (id: string, patch: Parameters<Db['orders']['update']>[1]): Promise<OrderRow> => {
+      const order = this.orderRows.get(id);
+      if (!order) throw new DatabaseNotFound('Order');
+      Object.assign(order, patch);
+      return clone(order);
+    },
+
+    updateItem: async (id: string, patch: Parameters<Db['orders']['updateItem']>[1]): Promise<OrderItemRow> => {
+      const item = this.orderItemRows.get(id);
+      if (!item) throw new DatabaseNotFound('OrderItem');
+      Object.assign(item, patch);
+      return clone(item);
+    },
+
+    addStatusEvent: async (
+      data: Parameters<Db['orders']['addStatusEvent']>[0],
+    ): Promise<OrderStatusEventRow> => {
+      const row: OrderStatusEventRow = {
+        ...data,
+        id: randomUUID(),
+        createdAt: data.createdAt ?? new Date(),
+      };
+      this.orderStatusEvents.push(row);
+      return clone(row);
+    },
+
+    listStatusEvents: async (orderId: string): Promise<OrderStatusEventRow[]> =>
+      this.orderStatusEvents
+        .filter((event) => event.orderId === orderId)
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+        .map(clone),
+
+    listKitchen: async (now: Date): Promise<OrderWithItems[]> =>
+      [...this.orderRows.values()]
+        .filter((order) => ['PLACED', 'ACCEPTED', 'COOKING', 'READY'].includes(order.status))
+        .filter((order) => order.placedAt.getTime() <= now.getTime())
+        .sort((a, b) => a.placedAt.getTime() - b.placedAt.getTime())
+        .map((order) => clone(this.withItems(order))),
+  };
+
+  private withItems(order: OrderRow): OrderWithItems {
+    const items = [...this.orderItemRows.values()]
+      .filter((item) => item.orderId === order.id)
+      .sort((a, b) => a.nameEnSnapshot.localeCompare(b.nameEnSnapshot))
+      .map((item) => ({
+        ...item,
+        addOns: [...this.orderItemAddOnRows.values()].filter((addOn) => addOn.orderItemId === item.id),
+      }));
+    return { ...order, items };
+  }
+
+  readonly waiterCallsApi = {
+    create: async (data: WaiterCallCreateData): Promise<WaiterCallRow> => {
+      const row: WaiterCallRow = {
+        id: randomUUID(),
+        tableId: data.tableId,
+        sessionId: data.sessionId,
+        reason: data.reason,
+        note: data.note,
+        status: data.status ?? 'PENDING',
+        ackedById: null,
+        ackedAt: null,
+        doneById: null,
+        doneAt: null,
+        createdAt: data.createdAt ?? new Date(),
+      };
+      this.waiterCallRows.set(row.id, row);
+      return clone(row);
+    },
+    byId: async (id: string): Promise<WaiterCallRow | null> => clone(this.waiterCallRows.get(id)),
+    list: async (
+      filter: { status?: WaiterCallRow['status']; sessionId?: string },
+      limit: number,
+    ): Promise<WaiterCallRow[]> =>
+      [...this.waiterCallRows.values()]
+        .filter((row) => (filter.status ? row.status === filter.status : true))
+        .filter((row) => (filter.sessionId ? row.sessionId === filter.sessionId : true))
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+        .slice(0, limit)
+        .map(clone),
+    recentCountForSession: async (sessionId: string, since: Date): Promise<number> =>
+      [...this.waiterCallRows.values()].filter(
+        (row) => row.sessionId === sessionId && row.createdAt.getTime() >= since.getTime(),
+      ).length,
+    update: async (id: string, patch: Parameters<Db['waiterCalls']['update']>[1]): Promise<WaiterCallRow> => {
+      const row = this.waiterCallRows.get(id);
+      if (!row) throw new DatabaseNotFound('WaiterCall');
+      Object.assign(row, patch);
+      return clone(row);
+    },
+  };
+
+  readonly uploadsApi = {
+    create: async (data: UploadCreateData): Promise<UploadRow> => {
+      const row: UploadRow = { ...data, id: randomUUID(), createdAt: new Date() };
+      this.uploadRows.set(row.id, row);
+      return clone(row);
+    },
+    byId: async (id: string): Promise<UploadRow | null> => clone(this.uploadRows.get(id)),
+    update: async (
+      id: string,
+      patch: Partial<Omit<UploadRow, 'id' | 'createdAt'>>,
+    ): Promise<UploadRow> => {
+      const row = this.uploadRows.get(id);
+      if (!row) throw new DatabaseNotFound('Upload');
+      Object.assign(row, patch);
+      return clone(row);
+    },
+  };
+
   readonly lifecycleApi = {
     connect: async (): Promise<void> => undefined,
     disconnect: async (): Promise<void> => undefined,
@@ -243,6 +693,16 @@ export class MemoryDb implements Db {
   readonly recoveryCodes = this.recoveryCodesApi;
   readonly settings = this.settingsApi;
   readonly audit = this.auditApi;
+  readonly tables = this.tablesApi;
+  readonly tableSessions = this.tableSessionsApi;
+  readonly seatingRequests = this.seatingRequestsApi;
+  readonly categories = this.categoriesApi;
+  readonly menuItems = this.menuItemsApi;
+  readonly spicyOptions = this.spicyOptionsApi;
+  readonly addOns = this.addOnsApi;
+  readonly orders = this.ordersApi;
+  readonly waiterCalls = this.waiterCallsApi;
+  readonly uploads = this.uploadsApi;
   readonly lifecycle = this.lifecycleApi;
 }
 

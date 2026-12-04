@@ -1,7 +1,24 @@
 import { createRequire } from 'node:module';
 import { toMoneyString } from '@qrdining/shared';
 import { defaultSettings } from '../settings/defaults';
-import { Db, AuditListQuery, UserListQuery } from './db.port';
+import {
+  Db,
+  AuditListQuery,
+  UserListQuery,
+  AddOnCreateData,
+  AddOnUpdateData,
+  CategoryCreateData,
+  MenuItemCreateData,
+  MenuItemUpdateData,
+  OrderCreateData,
+  SeatingRequestCreateData,
+  SessionCreateData,
+  SessionUpdateData,
+  TableCreateData,
+  TableUpdateData,
+  UploadCreateData,
+  WaiterCallCreateData,
+} from './db.port';
 import {
   AuditAppendData,
   AuditLogRow,
@@ -14,6 +31,55 @@ import {
   UserUpdateData,
 } from './db.types';
 import { DatabaseConflict, DatabaseNotFound, isUniqueViolation } from './errors';
+import {
+  AddOnRow,
+  CategoryRow,
+  MenuItemRow,
+  OrderItemAddOnRow,
+  OrderItemRow,
+  OrderRow,
+  OrderStatusEventRow,
+  OrderWithItems,
+  SeatingRequestRow,
+  SessionRow,
+  SpicyOptionRow,
+  TableRow,
+  UploadRow,
+  WaiterCallRow,
+} from './step4.types';
+
+type RawMenuItem = Omit<MenuItemRow, 'price' | 'avgRating'> & {
+  price: Decimalish;
+  avgRating: Decimalish;
+};
+type RawAddOn = Omit<AddOnRow, 'price'> & { price: Decimalish };
+type RawOrderItemAddOn = Omit<OrderItemAddOnRow, 'unitPrice'> & { unitPrice: Decimalish };
+type RawOrderItem = Omit<OrderItemRow, 'unitPrice'> & {
+  unitPrice: Decimalish;
+  addOns?: RawOrderItemAddOn[];
+};
+type RawOrder = Omit<OrderWithItems, 'items'> & { items?: RawOrderItem[] };
+
+function mapMenuItem(raw: unknown): MenuItemRow {
+  const row = raw as unknown as RawMenuItem;
+  return { ...row, price: money(row.price), avgRating: decimalString(row.avgRating) };
+}
+function mapAddOn(raw: unknown): AddOnRow {
+  const row = raw as unknown as RawAddOn;
+  return { ...row, price: money(row.price) };
+}
+function mapOrderItem(raw: unknown): OrderItemRow & { addOns: OrderItemAddOnRow[] } {
+  const row = raw as unknown as RawOrderItem;
+  return {
+    ...row,
+    unitPrice: money(row.unitPrice),
+    addOns: (row.addOns ?? []).map((addOn) => ({ ...addOn, unitPrice: money(addOn.unitPrice) })),
+  };
+}
+function mapOrder(raw: unknown): OrderWithItems {
+  const row = raw as unknown as RawOrder;
+  return { ...row, items: (row.items ?? []).map(mapOrderItem) };
+}
 
 /**
  * Structural view of a Prisma model delegate. We declare only the calls this
@@ -39,6 +105,19 @@ interface PrismaClientLike {
   mfaRecoveryCode: Delegate<RawRecoveryCode>;
   auditLog: Delegate<RawAuditLog>;
   restaurantSettings: Delegate<RawSettings>;
+  diningTable: Delegate<TableRow>;
+  tableSession: Delegate<SessionRow>;
+  seatingRequest: Delegate<SeatingRequestRow>;
+  category: Delegate<CategoryRow>;
+  menuItem: Delegate<RawMenuItem>;
+  spicyOption: Delegate<SpicyOptionRow>;
+  addOn: Delegate<RawAddOn>;
+  menuItemAddOn: Delegate<{ menuItemId: string; addOnId: string; sortOrder: number }>;
+  order: Delegate<RawOrder>;
+  orderItem: Delegate<RawOrderItem>;
+  orderStatusEvent: Delegate<OrderStatusEventRow>;
+  waiterCall: Delegate<WaiterCallRow>;
+  upload: Delegate<UploadRow>;
   $connect(): Promise<void>;
   $disconnect(): Promise<void>;
 }
@@ -261,6 +340,245 @@ export class PrismaDb implements Db {
     },
   };
 
+
+  // ── floor (step 4) ──────────────────────────────────────────────────
+
+  readonly tablesApi = {
+    create: (data: TableCreateData) => this.client.diningTable.create({ data }) as Promise<TableRow>,
+    byId: (id: string) => this.client.diningTable.findUnique({ where: { id } }),
+    byNumber: (number: number) => this.client.diningTable.findUnique({ where: { number } }),
+    byToken: (token: string) => this.client.diningTable.findUnique({ where: { token } }),
+    list: () => this.client.diningTable.findMany({ orderBy: { number: 'asc' } }),
+    update: (id: string, patch: TableUpdateData) =>
+      this.guard(() => this.client.diningTable.update({ where: { id }, data: patch })),
+  };
+
+  readonly tableSessionsApi = {
+    create: (data: SessionCreateData) =>
+      this.client.tableSession.create({ data }) as Promise<SessionRow>,
+    byId: (id: string) => this.client.tableSession.findUnique({ where: { id } }),
+    activeByTable: (tableId: string) =>
+      this.client.tableSession.findFirst({ where: { tableId, status: 'ACTIVE' } }),
+    byClientTokenHash: (hash: string) =>
+      this.client.tableSession.findUnique({ where: { clientTokenHash: hash } }),
+    update: (id: string, patch: SessionUpdateData) =>
+      this.guard(() => this.client.tableSession.update({ where: { id }, data: patch })),
+    listActive: (now: Date) =>
+      this.client.tableSession.findMany({ where: { status: 'ACTIVE', expiresAt: { gt: now } } }),
+  };
+
+  readonly seatingRequestsApi = {
+    create: (data: SeatingRequestCreateData) =>
+      this.client.seatingRequest.create({ data }) as Promise<SeatingRequestRow>,
+    byId: (id: string) => this.client.seatingRequest.findUnique({ where: { id } }),
+    listPending: (now: Date, limit: number) =>
+      this.client.seatingRequest.findMany({
+        where: { status: 'PENDING', expiresAt: { gt: now } },
+        orderBy: { createdAt: 'asc' },
+        take: limit,
+      }),
+    listByTable: (tableId: string) =>
+      this.client.seatingRequest.findMany({ where: { tableId }, orderBy: { createdAt: 'desc' } }),
+    update: (id: string, patch: Parameters<Db['seatingRequests']['update']>[1]) =>
+      this.guard(() => this.client.seatingRequest.update({ where: { id }, data: patch })),
+  };
+
+  // ── menu ────────────────────────────────────────────────────────────
+
+  readonly categoriesApi = {
+    create: (data: CategoryCreateData) => this.client.category.create({ data }) as Promise<CategoryRow>,
+    byId: (id: string) => this.client.category.findUnique({ where: { id } }),
+    list: () =>
+      this.client.category.findMany({ orderBy: [{ sortOrder: 'asc' }, { nameEn: 'asc' }] }),
+    update: (id: string, patch: Parameters<Db['categories']['update']>[1]) =>
+      this.guard(() => this.client.category.update({ where: { id }, data: patch })),
+  };
+
+  readonly menuItemsApi = {
+    create: async (data: MenuItemCreateData) => {
+      const { spicyOptions, ...rest } = data;
+      const created = await this.client.menuItem.create({
+        data: { ...rest, ...(spicyOptions?.length ? { spicyOptions: { create: spicyOptions } } : {}) },
+      });
+      return mapMenuItem(created as never);
+    },
+    byId: async (id: string) => {
+      const row = await this.client.menuItem.findUnique({ where: { id } });
+      return row ? mapMenuItem(row as never) : null;
+    },
+    list: async (query?: { categoryId?: string; activeOnly?: boolean }) => {
+      const rows = await this.client.menuItem.findMany({
+        where: {
+          ...(query?.categoryId ? { categoryId: query.categoryId } : {}),
+          ...(query?.activeOnly ? { isActive: true } : {}),
+        },
+        orderBy: [{ sortOrder: 'asc' }, { nameEn: 'asc' }],
+      });
+      return rows.map((row) => mapMenuItem(row as never));
+    },
+    update: async (id: string, patch: MenuItemUpdateData) =>
+      mapMenuItem((await this.guard(() =>
+        this.client.menuItem.update({ where: { id }, data: patch }),
+      )) as never),
+  };
+
+  readonly spicyOptionsApi = {
+    create: (data: Omit<SpicyOptionRow, 'id'>) =>
+      this.client.spicyOption.create({ data }) as Promise<SpicyOptionRow>,
+    byItem: (menuItemId: string) =>
+      this.client.spicyOption.findMany({ where: { menuItemId }, orderBy: { sortOrder: 'asc' } }),
+  };
+
+  readonly addOnsApi = {
+    create: async (data: AddOnCreateData) =>
+      mapAddOn((await this.client.addOn.create({ data })) as never),
+    byId: async (id: string) => {
+      const row = await this.client.addOn.findUnique({ where: { id } });
+      return row ? mapAddOn(row as never) : null;
+    },
+    list: async () =>
+      (await this.client.addOn.findMany({ orderBy: { nameEn: 'asc' } })).map((row) =>
+        mapAddOn(row as never),
+      ),
+    update: async (id: string, patch: AddOnUpdateData) =>
+      mapAddOn((await this.guard(() => this.client.addOn.update({ where: { id }, data: patch }))) as never),
+    linkToItem: async (menuItemId: string, addOnId: string) => {
+      await this.client.menuItemAddOn.create({ data: { menuItemId, addOnId } });
+    },
+    listForItem: async (menuItemId: string) => {
+      const links = await this.client.menuItemAddOn.findMany({ where: { menuItemId } });
+      const ids = links.map((link) => link.addOnId);
+      if (ids.length === 0) return [];
+      const rows = await this.client.addOn.findMany({ where: { id: { in: ids } } });
+      return rows.map((row) => mapAddOn(row as never));
+    },
+  };
+
+  // ── ordering ────────────────────────────────────────────────────────
+
+  readonly ordersApi = {
+    create: async (data: OrderCreateData) => {
+      const created = await this.guard(() =>
+        this.client.order.create({
+          data: {
+            orderNumber: data.orderNumber,
+            businessDate: data.businessDate,
+            tableId: data.tableId,
+            sessionId: data.sessionId,
+            roundNumber: data.roundNumber,
+            notes: data.notes,
+            estimatedMinutes: data.estimatedMinutes,
+            estimatedReadyAt: data.estimatedReadyAt,
+            ...(data.status ? { status: data.status } : {}),
+            items: {
+              create: data.items.map((item) => ({
+                menuItemId: item.menuItemId,
+                nameEnSnapshot: item.nameEnSnapshot,
+                nameBnSnapshot: item.nameBnSnapshot,
+                unitPrice: item.unitPrice,
+                quantity: item.quantity,
+                spicyOptionId: item.spicyOptionId,
+                spicyLabelSnapshot: item.spicyLabelSnapshot,
+                specialNote: item.specialNote,
+                estimatedMinutes: item.estimatedMinutes,
+                estimatedReadyAt: item.estimatedReadyAt,
+                addOns: { create: item.addOns },
+              })),
+            },
+          },
+          include: { items: { include: { addOns: true } } },
+        }),
+      );
+      return mapOrder(created as never);
+    },
+    byId: async (id: string) => {
+      const row = await this.client.order.findUnique({
+        where: { id },
+        include: { items: { include: { addOns: true } } },
+      });
+      return row ? mapOrder(row as never) : null;
+    },
+    bySession: async (sessionId: string) => {
+      const rows = await this.client.order.findMany({
+        where: { sessionId },
+        orderBy: { placedAt: 'asc' },
+        include: { items: { include: { addOns: true } } },
+      });
+      return rows.map((row) => mapOrder(row as never));
+    },
+    nextOrderNumber: async (businessDate: Date) => {
+      const last = (await this.client.order.findFirst({
+        where: { businessDate },
+        orderBy: { orderNumber: 'desc' },
+        select: { orderNumber: true },
+      })) as { orderNumber?: number } | null;
+      return (last?.orderNumber ?? 0) + 1;
+    },
+    update: async (id: string, patch: Parameters<Db['orders']['update']>[1]) =>
+      (await this.guard(() =>
+        this.client.order.update({ where: { id }, data: patch }),
+      )) as unknown as OrderRow,
+    updateItem: async (id: string, patch: Parameters<Db['orders']['updateItem']>[1]) =>
+      mapOrderItem((await this.guard(() =>
+        this.client.orderItem.update({ where: { id }, data: patch }),
+      )) as never),
+    addStatusEvent: (data: Omit<OrderStatusEventRow, 'id' | 'createdAt'> & { createdAt?: Date }) =>
+      this.client.orderStatusEvent.create({ data }) as Promise<OrderStatusEventRow>,
+    listStatusEvents: (orderId: string) =>
+      this.client.orderStatusEvent.findMany({ where: { orderId }, orderBy: { createdAt: 'asc' } }),
+    listKitchen: async (now: Date) => {
+      const rows = await this.client.order.findMany({
+        where: {
+          status: { in: ['PLACED', 'ACCEPTED', 'COOKING', 'READY'] },
+          placedAt: { lte: now },
+        },
+        orderBy: { placedAt: 'asc' },
+        include: { items: { include: { addOns: true } } },
+      });
+      return rows.map((row) => mapOrder(row as never));
+    },
+  };
+
+  readonly waiterCallsApi = {
+    create: (data: WaiterCallCreateData) =>
+      this.client.waiterCall.create({ data }) as Promise<WaiterCallRow>,
+    byId: (id: string) => this.client.waiterCall.findUnique({ where: { id } }),
+    list: (filter: { status?: WaiterCallRow['status']; sessionId?: string }, limit: number) =>
+      this.client.waiterCall.findMany({
+        where: {
+          ...(filter.status ? { status: filter.status } : {}),
+          ...(filter.sessionId ? { sessionId: filter.sessionId } : {}),
+        },
+        orderBy: { createdAt: 'desc' },
+        take: limit,
+      }),
+    recentCountForSession: (sessionId: string, since: Date) =>
+      this.client.waiterCall.count({ where: { sessionId, createdAt: { gte: since } } }),
+    update: (id: string, patch: Parameters<Db['waiterCalls']['update']>[1]) =>
+      this.guard(() => this.client.waiterCall.update({ where: { id }, data: patch })),
+  };
+
+  readonly uploadsApi = {
+    create: (data: UploadCreateData) => this.client.upload.create({ data }) as Promise<UploadRow>,
+    byId: (id: string) => this.client.upload.findUnique({ where: { id } }),
+    update: (id: string, patch: Partial<Omit<UploadRow, 'id' | 'createdAt'>>) =>
+      this.guard(() => this.client.upload.update({ where: { id }, data: patch })),
+  };
+
+  /**
+   * Translates driver-specific failures into the port's error vocabulary so
+   * services never branch on Prisma error codes.
+   */
+  private async guard<T>(run: () => Promise<T>): Promise<T> {
+    try {
+      return await run();
+    } catch (error) {
+      if (isUniqueViolation(error)) throw new DatabaseConflict('unique');
+      if ((error as { code?: string }).code === 'P2025') throw new DatabaseNotFound('row');
+      throw error;
+    }
+  }
+
   readonly audit = {
     lastHash: async (): Promise<string | null> => {
       const row = await this.client.auditLog.findFirst({
@@ -302,6 +620,17 @@ export class PrismaDb implements Db {
       }),
     count: async (): Promise<number> => this.client.auditLog.count(),
   };
+
+  readonly tables = this.tablesApi;
+  readonly tableSessions = this.tableSessionsApi;
+  readonly seatingRequests = this.seatingRequestsApi;
+  readonly categories = this.categoriesApi;
+  readonly menuItems = this.menuItemsApi;
+  readonly spicyOptions = this.spicyOptionsApi;
+  readonly addOns = this.addOnsApi;
+  readonly orders = this.ordersApi;
+  readonly waiterCalls = this.waiterCallsApi;
+  readonly uploads = this.uploadsApi;
 
   readonly lifecycle = {
     connect: async (): Promise<void> => {

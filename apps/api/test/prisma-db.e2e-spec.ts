@@ -20,7 +20,7 @@ describeIfDatabase('PrismaDb adapter (PostgreSQL)', () => {
 
   beforeAll(async () => {
     ctx = await createTestApp();
-    db = ctx.db as PrismaDb;
+    db = ctx.db as unknown as PrismaDb;
   });
 
   afterAll(async () => {
