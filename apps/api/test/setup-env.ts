@@ -5,7 +5,14 @@
  */
 process.env.NODE_ENV = 'test';
 process.env.LOG_LEVEL = 'silent';
-process.env.PERSISTENCE = 'memory';
+
+/**
+ * The suite runs on the in-memory driver by default. CI sets
+ * TEST_PERSISTENCE=prisma to run the adapter suite against a real PostgreSQL 16
+ * instance, which is the only way to prove the SQL and the Prisma driver agree
+ * (the sandbox has no database). Everything else stays on memory.
+ */
+process.env.PERSISTENCE = process.env.TEST_PERSISTENCE === 'prisma' ? 'prisma' : 'memory';
 process.env.JWT_SECRET = 'test-only-signing-key-0123456789-abcdefghijkl';
 process.env.MFA_ENCRYPTION_KEY = Buffer.from('0123456789abcdef0123456789abcdef', 'utf8').toString(
   'base64',

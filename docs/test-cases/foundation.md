@@ -7,7 +7,7 @@ administration, settings, audit chain, rate limiting, HTTP surface.
 Two rules govern this file:
 
 1. **Every ID below runs in CI.** A row without a passing test is a bug, not a
-   plan. Current state: **159 tests across 18 suites, all passing.**
+   plan. Current state: **169 tests across 20 suites (163 running on the memory driver, 6 Prisma-adapter tests that run against PostgreSQL in CI).**
 2. **Negative cases are the point.** The happy path is one row per module; the
    rest are the ways the control fails open.
 

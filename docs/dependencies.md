@@ -105,6 +105,31 @@ the Dependabot Prisma PR is the trigger to re-check.
   in the image. Packages that need a postinstall step (Prisma's engine download)
   get it explicitly, as a visible build step.
 
+## GitHub Actions pins
+
+Every action is pinned to a **full commit SHA**, with the human-readable version in a
+trailing comment. A tag (`@v4`) is a movable pointer: whoever can retag or compromise the
+action's repository can change what runs in our pipeline without touching our code. A SHA
+cannot be moved.
+
+| Action                                   | Pin                                        | Comment                   |
+| ---------------------------------------- | ------------------------------------------ | ------------------------- |
+| `actions/checkout`                       | `11d5960a326750d5838078e36cf38b85af677262` | v4.4.0                    |
+| `actions/setup-node`                     | `49933ea5288caeca8642d1e84afbd3f7d6820020` | v4.4.0                    |
+| `actions/upload-artifact`                | `ea165f8d65b6e75b540449e92b4886f43607fa02` | v4.6.2                    |
+| `github/codeql-action/init` + `/analyze` | `e0e3dcbcfb87d699a50135fa81515a2f98d6cb3a` | v3.39.5 (both must match) |
+
+Maintenance:
+
+- Dependabot (`.github/dependabot.yml` → `github-actions`) opens a PR when a newer release
+  exists and updates the SHA **and** the version comment, so the pin never silently rots.
+- Reviewing an Actions bump means reading the diff between the two SHAs; if Dependabot
+  ever proposes a SHA with no matching tag, treat it as a supply-chain incident.
+- Container images used by CI (Semgrep, Trivy) are pinned by tag, not digest; moving them
+  to digests is tracked in `docs/security-checklist.md`.
+- A workflow that uses an unpinned action fails review — the same rule as an unpinned
+  dependency in `package.json`.
+
 ## Supply chain
 
 | Control                                                            | Where                                                |
