@@ -11,6 +11,17 @@ import {
   UserRow,
   UserUpdateData,
 } from './db.types';
+import {
+  BillEmailCreateData,
+  BillEmailRow,
+  ReconciliationCreateData,
+  ReconciliationRow,
+  RefundCreateData,
+  RefundRow,
+  RefundUpdateData,
+  ReviewCreateData,
+  ReviewRow,
+} from './billing.types';
 
 export interface UserListQuery {
   role?: StaffRole;
@@ -286,9 +297,48 @@ export interface Db {
     byGatewayReference(reference: string): Promise<PaymentRow | null>;
     listByBill(billId: string): Promise<PaymentRow[]>;
     listBySession(sessionId: string): Promise<PaymentRow[]>;
+    /** Payments that reached SUCCESS inside a window — the reconciliation input. */
+    listSettledBetween(from: Date, to: Date, gateway: PaymentRow['gateway']): Promise<PaymentRow[]>;
     /** Pending payments whose window has closed, for the expiry sweeper. */
     listExpired(now: Date, limit: number): Promise<PaymentRow[]>;
     update(id: string, patch: PaymentUpdateData): Promise<PaymentRow>;
+  };
+
+  refunds: {
+    create(data: RefundCreateData): Promise<RefundRow>;
+    byId(id: string): Promise<RefundRow | null>;
+    listByPayment(paymentId: string): Promise<RefundRow[]>;
+    update(id: string, patch: RefundUpdateData): Promise<RefundRow>;
+  };
+
+  billEmails: {
+    create(data: BillEmailCreateData): Promise<BillEmailRow>;
+    byId(id: string): Promise<BillEmailRow | null>;
+    listByBill(billId: string): Promise<BillEmailRow[]>;
+    update(
+      id: string,
+      patch: Partial<Omit<BillEmailRow, 'id' | 'createdAt'>>,
+    ): Promise<BillEmailRow>;
+  };
+
+  reviews: {
+    create(data: ReviewCreateData): Promise<ReviewRow>;
+    byId(id: string): Promise<ReviewRow | null>;
+    /** Reviews written from one table session — the IDOR check. */
+    bySession(sessionId: string): Promise<ReviewRow[]>;
+    listByStatus(status: ReviewRow['status'], limit: number): Promise<ReviewRow[]>;
+    listPublishedForMenuItem(menuItemId: string, limit: number): Promise<ReviewRow[]>;
+    update(id: string, patch: Partial<Omit<ReviewRow, 'id' | 'createdAt'>>): Promise<ReviewRow>;
+  };
+
+  reconciliation: {
+    forDate(
+      businessDate: Date,
+      provider: ReconciliationRow['provider'],
+    ): Promise<ReconciliationRow | null>;
+    create(data: ReconciliationCreateData): Promise<ReconciliationRow>;
+    update(id: string, patch: Partial<Omit<ReconciliationRow, 'id'>>): Promise<ReconciliationRow>;
+    listRecent(limit: number): Promise<ReconciliationRow[]>;
   };
 
   webhookEvents: {

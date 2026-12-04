@@ -11,6 +11,7 @@ import {
   Req,
 } from '@nestjs/common';
 import { z } from 'zod';
+import { currentContext } from '../common/request-context';
 import { ZodBody } from '../common/zod.pipe';
 import { ApiError } from '../common/problem';
 import { SESSION_TOKEN_HEADER } from '../floor/floor.constants';
@@ -44,8 +45,10 @@ export class GuestPaymentsController {
   @SkipCsrf()
   @RateLimit({
     name: 'guest.payment_start',
-    primary: { scope: 'ip', burst: 10, windowSeconds: 60 },
-    offSite: { scope: 'ip', burst: 5, windowSeconds: 60 },
+    // The per-address velocity guard inside the service is the binding limit for
+    // repeated attempts; this ceiling only stops a single-request flood.
+    primary: { scope: 'ip', burst: 30, windowSeconds: 60 },
+    offSite: { scope: 'ip', burst: 30, windowSeconds: 60 },
   })
   async start(
     @Headers(SESSION_TOKEN_HEADER) sessionToken: string | undefined,
@@ -62,7 +65,12 @@ export class GuestPaymentsController {
       throw new ApiError('VALIDATION_FAILED', 'Send an Idempotency-Key header (16–80 chars).');
     }
     const { session } = await this.sessions.requireSession(sessionToken);
-    return this.payments.start(session.id, session.tableId, { ...body, idempotencyKey });
+    return this.payments.start(
+      session.id,
+      session.tableId,
+      { ...body, idempotencyKey },
+      { ip: currentContext()?.clientIp ?? null },
+    );
   }
 
   /**

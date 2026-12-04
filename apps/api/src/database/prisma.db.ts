@@ -35,7 +35,20 @@ import {
   UserUpdateData,
 } from './db.types';
 import { DatabaseConflict, DatabaseNotFound, isUniqueViolation } from './errors';
-import type { BillRow, PaymentRow, ProcessedWebhookRow } from './billing.types';
+import type {
+  BillEmailCreateData,
+  BillEmailRow,
+  BillRow,
+  PaymentRow,
+  ProcessedWebhookRow,
+  ReconciliationCreateData,
+  ReconciliationRow,
+  RefundCreateData,
+  RefundRow,
+  RefundUpdateData,
+  ReviewCreateData,
+  ReviewRow,
+} from './billing.types';
 import {
   AddOnRow,
   CategoryRow,
@@ -177,11 +190,37 @@ interface PrismaClientLike {
   bill: Delegate<RawBill>;
   payment: Delegate<RawPayment>;
   processedWebhookEvent: Delegate<ProcessedWebhookRow>;
+  refund: Delegate<RawRefund>;
+  billEmail: Delegate<BillEmailRow>;
+  review: Delegate<ReviewRow>;
+  reconciliationRun: Delegate<RawReconciliation>;
   $connect(): Promise<void>;
   $disconnect(): Promise<void>;
 }
 
 type Decimalish = string | number | { toString(): string };
+
+interface RawRefund extends Omit<RefundRow, 'amount'> {
+  amount: Decimalish;
+}
+interface RawReconciliation extends Omit<ReconciliationRow, 'expectedAmount' | 'settledAmount'> {
+  expectedAmount: Decimalish;
+  settledAmount: Decimalish;
+}
+
+function mapRefund(raw: unknown): RefundRow {
+  const row = raw as RawRefund;
+  return { ...row, amount: money(row.amount) };
+}
+
+function mapReconciliation(raw: unknown): ReconciliationRow {
+  const row = raw as RawReconciliation;
+  return {
+    ...row,
+    expectedAmount: money(row.expectedAmount),
+    settledAmount: money(row.settledAmount),
+  };
+}
 
 interface RawUser extends Omit<
   UserRow,
@@ -707,6 +746,79 @@ export class PrismaDb implements Db {
 
   // ── billing and payments ────────────────────────────────────────────
 
+  readonly refundsApi = {
+    create: async (data: RefundCreateData) =>
+      mapRefund(await this.guard(() => this.client.refund.create({ data }))),
+    byId: async (id: string) => {
+      const row = await this.client.refund.findUnique({ where: { id } });
+      return row ? mapRefund(row) : null;
+    },
+    listByPayment: async (paymentId: string) =>
+      (
+        await this.client.refund.findMany({ where: { paymentId }, orderBy: { createdAt: 'asc' } })
+      ).map(mapRefund),
+    update: async (id: string, patch: RefundUpdateData) =>
+      mapRefund(await this.guard(() => this.client.refund.update({ where: { id }, data: patch }))),
+  };
+
+  readonly billEmailsApi = {
+    create: async (data: BillEmailCreateData) =>
+      (await this.guard(() => this.client.billEmail.create({ data }))) as BillEmailRow,
+    byId: async (id: string) => this.client.billEmail.findUnique({ where: { id } }),
+    listByBill: async (billId: string) =>
+      this.client.billEmail.findMany({ where: { billId }, orderBy: { createdAt: 'desc' } }),
+    update: async (id: string, patch: Partial<Omit<BillEmailRow, 'id' | 'createdAt'>>) =>
+      this.guard(() => this.client.billEmail.update({ where: { id }, data: patch })),
+  };
+
+  readonly reviewsApi = {
+    create: async (data: ReviewCreateData) =>
+      (await this.guard(() => this.client.review.create({ data }))) as ReviewRow,
+    byId: async (id: string) => this.client.review.findUnique({ where: { id } }),
+    bySession: async (sessionId: string) =>
+      this.client.review.findMany({ where: { sessionId }, orderBy: { createdAt: 'asc' } }),
+    listByStatus: async (status: ReviewRow['status'], limit: number) =>
+      this.client.review.findMany({
+        where: { status },
+        orderBy: { createdAt: 'desc' },
+        take: limit,
+      }),
+    listPublishedForMenuItem: async (menuItemId: string, limit: number) =>
+      this.client.review.findMany({
+        where: { menuItemId, status: 'PUBLISHED' },
+        orderBy: { createdAt: 'desc' },
+        take: limit,
+      }),
+    update: async (id: string, patch: Partial<Omit<ReviewRow, 'id' | 'createdAt'>>) =>
+      (await this.guard(() =>
+        this.client.review.update({ where: { id }, data: patch }),
+      )) as ReviewRow,
+  };
+
+  readonly reconciliationApi = {
+    forDate: async (businessDate: Date, provider: ReconciliationRow['provider']) => {
+      const row = await this.client.reconciliationRun.findFirst({
+        where: { businessDate, provider },
+      });
+      return row ? mapReconciliation(row) : null;
+    },
+    create: async (data: ReconciliationCreateData) =>
+      mapReconciliation(await this.guard(() => this.client.reconciliationRun.create({ data }))),
+    update: async (id: string, patch: Partial<Omit<ReconciliationRow, 'id'>>) =>
+      mapReconciliation(
+        await this.guard(() =>
+          this.client.reconciliationRun.update({ where: { id }, data: patch }),
+        ),
+      ),
+    listRecent: async (limit: number) =>
+      (
+        await this.client.reconciliationRun.findMany({
+          orderBy: { startedAt: 'desc' },
+          take: limit,
+        })
+      ).map(mapReconciliation),
+  };
+
   readonly billsApi = {
     create: async (data: BillCreateData) =>
       mapBill(await this.guard(() => this.client.bill.create({ data }))),
@@ -745,6 +857,12 @@ export class PrismaDb implements Db {
       const row = await this.client.payment.findFirst({ where: { gatewayReference: reference } });
       return row ? mapPayment(row) : null;
     },
+    listSettledBetween: async (from: Date, to: Date, gateway: PaymentRow['gateway']) =>
+      (
+        await this.client.payment.findMany({
+          where: { status: 'SUCCESS', gateway, paidAt: { gte: from, lt: to } },
+        })
+      ).map(mapPayment),
     listBySession: async (sessionId: string) =>
       (
         await this.client.payment.findMany({ where: { sessionId }, orderBy: { createdAt: 'asc' } })
@@ -816,6 +934,10 @@ export class PrismaDb implements Db {
   }
 
   readonly bills = this.billsApi;
+  readonly refunds = this.refundsApi;
+  readonly billEmails = this.billEmailsApi;
+  readonly reviews = this.reviewsApi;
+  readonly reconciliation = this.reconciliationApi;
   readonly payments = this.paymentsApi;
   readonly webhookEvents = this.webhookEventsApi;
 }

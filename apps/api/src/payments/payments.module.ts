@@ -6,6 +6,8 @@ import { FloorModule } from '../floor/floor.module';
 import { MockGateway } from './mock.gateway';
 import { PAYMENT_GATEWAY } from './gateway.port';
 import { GuestPaymentsController, StaffPaymentsController } from './payments.controller';
+import { RefundsController } from './refunds.controller';
+import { RefundsService } from './refunds.service';
 import { PaymentsService } from './payments.service';
 import { SslcommerzGateway } from './sslcommerz.gateway';
 
@@ -37,8 +39,8 @@ function gatewayProvider() {
 
 @Module({
   imports: [AuditModule, BillingModule, FloorModule],
-  controllers: [GuestPaymentsController, StaffPaymentsController],
-  providers: [PaymentsService, gatewayProvider()],
+  controllers: [GuestPaymentsController, StaffPaymentsController, RefundsController],
+  providers: [PaymentsService, RefundsService, gatewayProvider()],
   exports: [PaymentsService],
 })
 export class PaymentsModule {}
