@@ -161,3 +161,18 @@ Legend: 🚫 Blocker · ⚠️ Must be true before go-live · 🔁 Recurring
 | Low                                          | **90 days** or next major |                                          |
 
 A finding that is exploited in the wild overrides the table: mitigate first (feature flag/disable), then fix.
+
+## Appendix — CI scan gates as of step 3
+
+| Gate                    | Tool                                                    | Status       | Notes                                                                                                                               |
+| ----------------------- | ------------------------------------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| SAST                    | CodeQL (`security-extended`)                            | **blocking** | Runs on push, PR and weekly                                                                                                         |
+| SAST (second opinion)   | Semgrep `p/owasp-top-ten` + `p/secrets`, ERROR severity | advisory     | Rule packs are fetched from semgrep.dev at run time; a registry outage must not block a release. `.semgrepignore` excludes fixtures |
+| Secret scan             | secretlint (pinned devDependency)                       | **blocking** | `npm run secrets:scan`; run it locally before pushing. `gitleaks` remains the recommended pre-commit hook for workstations          |
+| Dependency audit + SBOM | `npm audit --omit=dev --audit-level=high`, CycloneDX    | **blocking** | Two transitive overrides keep the audit at zero findings (`docs/dependencies.md`)                                                   |
+| Container scan          | Trivy (HIGH/CRITICAL with a fix), via `docker run`      | advisory     | Flip to blocking once the first green run is on record; the image is otherwise exercised by the CI job that boots the API           |
+| Dependency review       | GitHub dependency review                                | **removed**  | Requires GitHub Advanced Security on a private repository; the npm audit job is the blocking equivalent                             |
+| DAST                    | OWASP ZAP baseline                                      | not yet      | Lands with the first HTTP surface that serves guest traffic (step 4/5)                                                              |
+
+A scan that is advisory must still be looked at: a red advisory job with an unexplained
+finding is a stop-ship item under §4 of this checklist.

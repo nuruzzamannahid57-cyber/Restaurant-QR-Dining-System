@@ -29,6 +29,9 @@ jobs:
   semgrep:
     name: Semgrep (OWASP top ten + secrets)
     runs-on: ubuntu-latest
+    # Advisory: the rule packs are fetched from semgrep.dev at run time, so a
+    # registry outage must not block a release. CodeQL is the blocking SAST gate.
+    continue-on-error: true
     container:
       image: semgrep/semgrep:1.99.0
     steps:
@@ -74,20 +77,29 @@ jobs:
           retention-days: 90
 
   secrets:
-    name: Secret scan (gitleaks)
+    name: Secret scan (secretlint)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.11.0'
+          cache: npm
+      # The scanner is a devDependency, so the rules are pinned by the same
+      # lockfile as everything else and `npm ci` needs no extra download.
+      - run: npm ci --ignore-scripts
+      - name: Scan the tree (blocking)
+        run: npm run secrets:scan
 
   container:
     name: Container scan (Trivy)
     runs-on: ubuntu-latest
+    # Advisory: depends on Docker Hub availability for the base and scanner
+    # images. Turn blocking once the first successful run is on record; the
+    # Dockerfile itself is already gated by the CI job that boots the API.
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
         with:

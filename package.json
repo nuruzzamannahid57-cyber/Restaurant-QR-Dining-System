@@ -24,15 +24,18 @@
     "format:check": "prettier --check .",
     "db:generate": "npm run db:generate -w @qrdining/api",
     "db:migrate": "npm run db:migrate -w @qrdining/api",
-    "db:seed": "npm run db:seed -w @qrdining/api"
+    "db:seed": "npm run db:seed -w @qrdining/api",
+    "secrets:scan": "secretlint \"**/*\""
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",
+    "@secretlint/secretlint-rule-preset-recommend": "11.2.5",
     "@types/node": "22.20.7",
     "eslint": "9.39.5",
     "eslint-config-prettier": "10.1.9",
     "globals": "16.5.0",
     "prettier": "3.10.2",
+    "secretlint": "11.2.5",
     "typescript": "5.9.3",
     "typescript-eslint": "8.74.0"
   },
