@@ -174,8 +174,11 @@ function money(value: Decimalish): string {
 function mapSettings(raw: RawSettings): SettingsRow {
   return {
     ...raw,
-    vatPercent: decimalString(raw.vatPercent),
-    serviceChargePercent: decimalString(raw.serviceChargePercent),
+    // Percentages go out as 2-dp money strings as well: PostgreSQL stores
+    // NUMERIC(5,2) and returns "7.5" for 7.50, which would make the API's own
+    // decimals look inconsistent between drivers.
+    vatPercent: money(raw.vatPercent),
+    serviceChargePercent: money(raw.serviceChargePercent),
     largeCashMfaThreshold: money(raw.largeCashMfaThreshold),
     dualControlRefundThreshold: money(raw.dualControlRefundThreshold),
     venueIpRanges: [...raw.venueIpRanges],
