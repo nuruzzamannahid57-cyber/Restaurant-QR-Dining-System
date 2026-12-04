@@ -105,10 +105,46 @@ jobs:
           SEED_ALLOW_PRODUCTION: 'true'
         run: npm run db:seed
       - name: DB-backed adapter + drift tests (real PostgreSQL)
+        id: db-tests
         env:
           NODE_ENV: test
           TEST_PERSISTENCE: prisma
-        run: npm run test -w @qrdining/api -- --testPathPattern prisma-db
+        # continue-on-error keeps the failure *and* the JSON report available to the
+        # next step, which turns each failing assertion into an annotation. Without
+        # that, a red database job is just a log nobody can open from a script.
+        continue-on-error: true
+        run: >-
+          npm run test -w @qrdining/api -- --testPathPattern prisma-db
+          --json --outputFile=/tmp/db-tests.json
+      - name: Surface database-test failures as annotations
+        if: steps.db-tests.outcome == 'failure'
+        run: |
+          node - <<'JS'
+          const fs = require('node:fs');
+          let report;
+          try {
+            report = JSON.parse(fs.readFileSync('/tmp/db-tests.json', 'utf8'));
+          } catch (error) {
+            console.log(`::error title=database tests::no JSON report: ${error.message}`);
+            process.exit(1);
+          }
+          let failed = 0;
+          for (const suite of report.testResults ?? []) {
+            for (const test of suite.assertionResults ?? []) {
+              if (test.status !== 'failed') continue;
+              failed += 1;
+              const message = (test.failureMessages ?? [])
+                .join(' ')
+                .replace(/\r?\n/g, ' ')
+                .replace(/::/g, ':')
+                .replace(/%/g, '%25')
+                .slice(0, 900);
+              console.log(`::error title=${test.fullName}::${message}`);
+            }
+          }
+          console.log(`::error title=database tests::${failed} assertion(s) failed`);
+          process.exit(1);
+          JS
       - name: Boot the API against PostgreSQL and probe readiness
         run: |
           node apps/api/dist/main.js & API_PID=$!
