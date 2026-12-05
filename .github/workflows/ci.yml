@@ -107,7 +107,16 @@ jobs:
       - name: Typecheck
         run: npm run typecheck -w @qrdining/web
       - name: Unit and component tests
-        run: npm run test -w @qrdining/web
+        # The log of a failing step is not always retrievable from the API, so the
+        # last lines are echoed as annotations: they are, and stay, reviewable.
+        run: |
+          set +e
+          npm run test -w @qrdining/web > /tmp/web-tests.log 2>&1
+          status=$?
+          if [ $status -ne 0 ]; then
+            tail -40 /tmp/web-tests.log | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
+          fi
+          exit $status
       # `next build` runs the production CSP path, which is where a nonce that
       # accidentally needs 'unsafe-inline' would fail to compile its own scripts.
       - name: Production build
