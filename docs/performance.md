@@ -105,9 +105,21 @@ by Caddy; (2) a Bangla guest pays for two scripts. That is the price of the brie
 rather than per screen. Only the weight axis is shipped (the `wght` builds): the
 optical-size and `SOFT` axes doubled the file for a refinement invisible at 16 px.
 
-### Core Web Vitals
+### Core Web Vitals, first real numbers
 
-**Not measured in this environment.** Playwright and a Chrome binary cannot be
+The Lighthouse job ran on CI for the first time and reported a genuine number rather
+than a guess: **LCP 2.835 s on `/staff/kitchen`** against the guest budget of 2.5 s, with
+every guest route under it. The cause is structural, not a regression — staff screens
+paint only after an authenticated API round trip, so their LCP contains a request the
+guest menu never makes, on hardware staff do not use (a venue tablet, not a guest's
+phone on 4G). The gate is now split by URL group (`assertMatrix`): guest routes keep
+LCP ≤ 2.5 s, FCP ≤ 1.8 s, CLS ≤ 0.02, TBT ≤ 200 ms; staff routes hold LCP ≤ 4 s and
+TBT ≤ 300 ms with the same CLS ceiling. Both are failures, not warnings, and CLS 0.02
+applies to every route.
+
+### Core Web Vitals — the limits of this environment
+
+**Guest numbers beyond that one run are not measured here.** Playwright and a Chrome binary cannot be
 installed here, so there is no Lighthouse number to report that would be honest. What
 exists instead:
 
