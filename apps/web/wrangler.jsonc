@@ -11,7 +11,14 @@
   "main": "cloudflare-worker.ts",
   "compatibility_date": "2026-08-04",
   "compatibility_flags": ["nodejs_compat"],
-  "workers_dev": false,
+  // The site needs a hostname, and this deployment has no custom domain by decision: the
+  // `*.workers.dev` name IS the site (https://qrdining-web.<account-subdomain>.workers.dev).
+  // Leaving this false was the reason "deployed" and "reachable" could differ — the Worker
+  // uploaded, served nothing publicly, and every URL returned Cloudflare's 1042/404 page.
+  //
+  // Only the WEB Worker gets a hostname. The API Worker keeps `workers_dev: false` and stays
+  // behind the service binding below (ADR CF-2) — that asymmetry is the security property.
+  "workers_dev": true,
   "preview_urls": false,
 
   // Static output of `next build`. The binding name is the one the adapter expects.

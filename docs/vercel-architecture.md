@@ -1,5 +1,13 @@
 # Vercel architecture
 
+> **Superseded as the target.** The web tier is moving to the Cloudflare web Worker
+> (`qrdining-web`, public at `https://qrdining-web.<account-subdomain>.workers.dev`) with the
+> API private behind its service binding; see
+> [`deployment-status.md`](deployment-status.md) §1 and
+> [`infra/cloudflare/README.md`](../infra/cloudflare/README.md). This document is kept because a
+> Vercel deployment from the earlier pass is still live, and because the hybrid arrangement —
+> Next.js on Vercel, API on Cloudflare — remains a supported configuration (ADR CF-14).
+
 How this system runs when the web tier runs on Vercel: what Vercel can host, what it
 cannot, what the API has to be told so it still knows who a client is, and what has
 actually been verified in this checkout.

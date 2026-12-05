@@ -111,16 +111,25 @@ npx opennextjs-cloudflare build                 # never deploy before this
 npx wrangler deploy
 cd -
 
-# 4. Attach the hostname (not in the committed config, deliberately).
+# 4. The hostname. With a custom domain:
 #    Dashboard → Workers → qrdining-web → Settings → Domains & Routes → Add custom domain.
-#    Attach it to the WEB Worker only. qrdining-api has no route, no workers.dev hostname and
-#    no preview URL: the service binding is the only way in (ADR CF-2). If you find yourself
-#    adding a hostname for it, stop — unless the web tier is Vercel, in which case read the
+#    Without one — the deployment decision here — the Worker already has a public name
+#    because apps/web/wrangler.jsonc sets "workers_dev": true:
+#      https://qrdining-web.<account-subdomain>.workers.dev
+#    The account subdomain is shown on Workers & Pages → Overview.
+#
+#    Attach nothing to the API Worker. It keeps workers_dev: false, no route and no preview
+#    URL: the service binding is the only way in (ADR CF-2). If you find yourself adding a
+#    hostname for qrdining-api, stop — unless the web tier is Vercel, in which case read the
 #    next section instead of this step.
 
 # 5. Prove it.
-sh scripts/cloudflare/smoke.sh https://menu.example.com https://qrdining-api.<account>.workers.dev
+sh scripts/cloudflare/smoke.sh https://qrdining-web.<account-subdomain>.workers.dev https://qrdining-api.<account>.workers.dev
 ```
+
+The site URL is the one value that must be known **before** the first deploy, because
+`vars.CLOUDFLARE_SITE_URL` feeds the smoke test and the production boot rules: read it off the
+dashboard and set it first, not after.
 
 The last argument is optional, and it is the only way to prove the negative that matters
 most: that the API is not reachable from the internet. Without it the smoke script reports
@@ -190,10 +199,19 @@ Push a `v*` tag, or run **Deploy (Cloudflare)** from the Actions tab. The workfl
 both Workers by default. On the hybrid path set two repository variables instead of editing
 it:
 
-| Variable                | Value    | Effect                                                  |
-| ----------------------- | -------- | ------------------------------------------------------- |
-| `CLOUDFLARE_API_PUBLIC` | `true`   | renders the API Worker with `workers_dev: true` (CF-14) |
-| `CLOUDFLARE_WEB_TIER`   | `vercel` | skips building and deploying the web Worker             |
+| Variable                    | Cloudflare-only | Vercel hybrid                                | Effect                                                  |
+| --------------------------- | --------------- | -------------------------------------------- | ------------------------------------------------------- |
+| `CLOUDFLARE_API_PUBLIC`     | **unset**       | `true`                                       | renders the API Worker with `workers_dev: true` (CF-14) |
+| `CLOUDFLARE_WEB_TIER`       | `worker`        | `vercel`                                     | `vercel` skips building and deploying the web Worker    |
+| `CLOUDFLARE_SITE_URL`       | the web URL     | the Vercel URL                               | smoke-test target, and the origin users are told about  |
+| `CLOUDFLARE_API_WORKER_URL` | **unset**       | `https://qrdining-api.<account>.workers.dev` | gives the smoke script its one negative check           |
+
+Cloudflare-only is the stricter of the two, and worth stating plainly: with the web tier as a
+Worker, `/api/*` arrives over the `API` service binding, so the API needs **no hostname at
+all**. Leaving `CLOUDFLARE_API_PUBLIC` unset keeps `workers_dev: false` (ADR CF-2) and the only
+route into the container is a request from `qrdining-web`. Unsetting `CLOUDFLARE_API_WORKER_URL`
+is then correct rather than lazy: the smoke script reports the "API is not publicly reachable"
+check as _skipped_, and there is no public URL for it to test.
 
 Leaving `CLOUDFLARE_API_PUBLIC` unset is not harmless on the hybrid path: a deploy would
 flip the API back to private and every `/api/*` call through Vercel would fail. The workflow
