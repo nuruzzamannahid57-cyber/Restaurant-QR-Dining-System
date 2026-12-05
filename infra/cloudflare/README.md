@@ -29,6 +29,52 @@ The web Worker's configuration lives with the app it builds
 - The secrets from [`docs/key-rotation.md`](../../docs/key-rotation.md), plus
   `EDGE_ASSERTION_SECRET` (32+ random bytes, base64url; **different** from `JWT_SECRET` and
   `MFA_ENCRYPTION_KEY` — the API refuses to boot otherwise).
+- Docker, once, to build the scanner image. Nothing else needs it.
+
+### The database, in practice (Supabase / Neon / RDS)
+
+The container is a long-lived Node process with Prisma's own pool, not a per-request Worker,
+so a **session-mode** endpoint is the right one:
+
+| Provider | Use                                                                                       | Why not the alternative                                                                                                                                                          |
+| -------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Supabase | the pooler on **port 5432** (`aws-0-<region>.pooler.supabase.com`, user `postgres.<ref>`) | `db.<ref>.supabase.co` is IPv6-only on newer projects and Cloudflare egress is not guaranteed IPv6; port **6543** is transaction mode, which breaks Prisma's prepared statements |
+| Neon     | the pooled host with `?sslmode=require`                                                   | the direct host also works, but the pooled one survives a cold start's connection burst                                                                                          |
+| RDS      | the instance endpoint, TLS on                                                             | a proxy is optional at this size                                                                                                                                                 |
+
+`sslmode=require` in every case. There is **no `directUrl`** in the Prisma datasource, so
+migrations and runtime share one URL — which is why it must be the session-mode endpoint and
+not a transaction-mode pooler.
+
+### Secrets to set (API Worker)
+
+`wrangler secret put NAME -c infra/cloudflare/api/wrangler.deploy.jsonc` for each of:
+
+| Secret                                                 | Notes                                                      |
+| ------------------------------------------------------ | ---------------------------------------------------------- |
+| `DATABASE_URL`                                         | session-mode endpoint above                                |
+| `JWT_SECRET`                                           | 32+ chars, `openssl rand -base64 48`                       |
+| `MFA_ENCRYPTION_KEY`                                   | base64 of exactly 32 bytes                                 |
+| `EDGE_ASSERTION_SECRET`                                | 32+ chars, **same value on the web Worker**                |
+| `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`     | sandbox ids until the live test in blocker #2              |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` | the restaurant's own mailbox (blocker #3)                  |
+| `SESSION_COOKIE_SECRET`                                | if it is not derived from `JWT_SECRET` in your environment |
+
+Everything else is a `var` in `wrangler.jsonc`. `NODE_ENV=production` is set there, and the
+process refuses to boot if the production rules in `apps/api/src/config/env.schema.ts` are not
+met — a failed boot is the design working.
+
+The **web** Worker needs one secret: `EDGE_ASSERTION_SECRET`, the same value.
+
+### Pre-flight, without an account
+
+Both of these run offline and catch most of what goes wrong:
+
+```bash
+cd apps/web && npx opennextjs-cloudflare build && npx wrangler deploy --dry-run -c wrangler.jsonc
+cd infra/cloudflare/api && npx wrangler deploy --dry-run -c wrangler.jsonc
+wrangler whoami        # if this says "not authenticated", nothing below will work
+```
 
 ## First deploy, in order
 
@@ -67,6 +113,9 @@ cd -
 
 # 4. Attach the hostname (not in the committed config, deliberately).
 #    Dashboard → Workers → qrdining-web → Settings → Domains & Routes → Add custom domain.
+#    Attach it to the WEB Worker only. qrdining-api has no route, no workers.dev hostname and
+#    no preview URL: the service binding is the only way in (ADR CF-2). If you find yourself
+#    adding a hostname for it, stop — that undoes the isolation the smoke script checks.
 
 # 5. Prove it.
 sh scripts/cloudflare/smoke.sh https://menu.example.com https://qrdining-api.<account>.workers.dev
@@ -75,6 +124,16 @@ sh scripts/cloudflare/smoke.sh https://menu.example.com https://qrdining-api.<ac
 The last argument is optional, and it is the only way to prove the negative that matters
 most: that the API is not reachable from the internet. Without it the smoke script reports
 that check as _skipped_ rather than passed.
+
+## What a first deploy still does not give you
+
+Say these out loud before someone expects them:
+
+- **Uploaded photos do not survive a container restart** (launch blocker #17). The menu, the
+  ordering and the payments are all in Postgres; the images are on a disk that goes away.
+- **One container, no failover** (ADR CF-8). A crash is a short outage.
+- **ClamAV freshness is monitored less well** than on compose (blocker #19).
+- **The container policy is deprecated** (ADR CF-13, blocker #22) — it works today.
 
 ## Deploying after that
 
