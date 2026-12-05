@@ -1,0 +1,65 @@
+{
+  // The API on Cloudflare Containers: one Durable Object owning one container.
+  //
+  // Deploy order matters (infra/cloudflare/README.md):
+  //   1. migrations, from the runner, against DATABASE_URL
+  //   2. this Worker, with the release image pinned by digest
+  //   3. the web Worker, whose service binding names this one
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "qrdining-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-04",
+  "compatibility_flags": ["nodejs_compat"],
+  // Not reachable from the internet: no workers.dev hostname, no preview URLs, no route.
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [],
+
+  "containers": [
+    {
+      "class_name": "ApiContainer",
+      // Pinned by digest, never by tag: the image that was scanned and signed in the
+      // release job is the image that runs (release.yml publishes `@sha256:…`).
+      // The deploy workflow substitutes the digest; see README.md §"Deploy".
+      "image": "ghcr.io/OWNER/REPO-api@sha256:REPLACE_WITH_RELEASE_DIGEST",
+      // 2 GiB because clamd lives in this image (ADR CF-6): the scanner needs ~1.2 GiB
+      // resident once signatures are loaded, on top of Node and Prisma.
+      "instance_type": "standard-2",
+      "max_instances": 1,
+    },
+  ],
+
+  "durable_objects": {
+    "bindings": [{ "name": "API_CONTAINER", "class_name": "ApiContainer" }],
+  },
+
+  // The Container class is a Durable Object; SQLite-backed because it stores no data of
+  // its own and SQLite classes are the cheap, default choice.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ApiContainer"] }],
+
+  // Keep-alive: renews the container's activity timeout and exercises its liveness probe.
+  "triggers": { "crons": ["*/5 * * * *"] },
+
+  "vars": {
+    "NODE_ENV": "production",
+    // The only mode that is correct here: the container has no public port, so a request
+    // without a valid assertion did not come from our edge (ADR D-47).
+    "EDGE_TRUST_MODE": "required",
+    // The boot check refuses an empty list in production. The assertion is what makes an
+    // address trustworthy on this path, so this grants nothing: `TrafficService` never
+    // consults it once a verified assertion is present.
+    "TRUSTED_PROXY_CIDRS": "127.0.0.1/32",
+    "TRUSTED_PROXY_HOPS": "0",
+    // clamd runs beside the API in the same container image, on loopback only (ADR CF-6).
+    "CLAMAV_HOST": "127.0.0.1",
+    "CLAMAV_PORT": "3310",
+  },
+
+  // Secrets, set with `wrangler secret put NAME -c infra/cloudflare/api/wrangler.jsonc`:
+  //   DATABASE_URL, JWT_SECRET, MFA_ENCRYPTION_KEY, EDGE_ASSERTION_SECRET,
+  //   SSLCOMMERZ_*, SMTP_*, SESSION_COOKIE_SECRET … — the full list is
+  //   docs/deployment.md §10, and `env.schema.ts` is the authority.
+
+  "observability": { "enabled": true },
+  "upload_source_maps": false,
+}

@@ -7,6 +7,8 @@ import { TrafficClass } from '../common/request-context';
 export interface RequestAddressSource {
   readonly socket?: { remoteAddress?: string | null } | null;
   readonly headers: Record<string, string | string[] | undefined>;
+  /** Set by `EdgeTrustMiddleware` once an HMAC assertion has been verified. */
+  readonly edgeClientIp?: string | null;
 }
 
 /**
@@ -57,6 +59,7 @@ export class TrafficService {
     const forwarded = request.headers['x-forwarded-for'] ?? request.headers['x-real-ip'];
     return resolveClientIp({
       remoteAddress: request.socket?.remoteAddress ?? null,
+      assertedIp: request.edgeClientIp ?? null,
       forwardedFor: forwarded ?? null,
       trustedProxies: this.trustedProxies,
       maxHops: this.trustedProxyHops,

@@ -80,6 +80,28 @@ describe('client address resolution (D-26)', () => {
     expect(result.source).toBe('unresolved');
   });
 
+  it('believes a verified edge assertion ahead of everything else', () => {
+    // Cloudflare path: the peer is a Worker, XFF was rewritten by our own middleware.
+    const result = resolveClientIp({
+      ...base,
+      remoteAddress: '172.16.0.9',
+      forwardedFor: '10.20.7.42, 203.0.113.200',
+      assertedIp: '198.51.100.7',
+    });
+    expect(result).toEqual({ ip: '198.51.100.7', source: 'edge', trustedPeer: true, hops: 0 });
+  });
+
+  it('ignores an unparseable assertion and falls back to the socket rule', () => {
+    const result = resolveClientIp({
+      ...base,
+      remoteAddress: '203.0.113.9',
+      forwardedFor: null,
+      assertedIp: 'not-an-address',
+    });
+    expect(result.ip).toBe('203.0.113.9');
+    expect(result.source).toBe('socket');
+  });
+
   it('caps the number of forwarded entries it will parse', () => {
     const spam = Array.from({ length: 100 }, () => '198.51.100.7').join(',');
     const result = resolveClientIp({ ...base, remoteAddress: '10.0.0.5', forwardedFor: spam });

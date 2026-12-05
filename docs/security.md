@@ -42,6 +42,34 @@ CI/CD ── signed, SHA-pinned actions ──> B10 registry → production imag
 
 Every boundary crossing is authenticated, authorized and validated; the guest WiFi VLAN has **no** route to B3 admin routes or staff devices (see [deployment.md](deployment.md) §2).
 
+### 2a. B1 → B3 on Cloudflare: the edge assertion
+
+On the compose path, B2→B3 is a trusted proxy hop: the API reads `X-Forwarded-For` only from
+`TRUSTED_PROXY_CIDRS` and walks it right-to-left (D-26). On Cloudflare the peer is always a
+Worker, so that rule cannot see the guest — and a header the guest can write is not an
+identity.
+
+The boundary is therefore an HMAC over the address Cloudflare reported:
+
+```
+x-qrdining-edge: v1.<unix-seconds>.<ip>.<hex hmac-sha256 of "v1.<unix-seconds>.<ip>">
+```
+
+| Control                                                                      | Implementation                                                                                            | Test                                          |
+| ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| Signed by the tier that knows the address, verified by the tier that uses it | `apps/web/src/lib/edge-assertion.ts` → `apps/api/src/traffic/edge-assertion.ts`                           | pinned HMAC vector asserted in both suites    |
+| Both sides agree on the bytes                                                | one payload function per side, same format                                                                | cross-tier vector (`8f2031…c491`)             |
+| Forgery and replay are refused                                               | `timingSafeEqual`, 90 s window, `bad-signature` / `stale`                                                 | `edge-assertion.spec.ts`                      |
+| No request is served without one                                             | `EDGE_TRUST_MODE=required` → `403 UNTRUSTED_EDGE` before any handler                                      | `edge-trust.middleware.spec.ts`               |
+| Client-supplied forwarding headers never survive                             | deleted in the middleware in every mode; `x-forwarded-for` deleted unless `off`                           | same file                                     |
+| The verified address is the one the app uses                                 | `resolveClientIp({assertedIp})` → `source: 'edge'`, `TrafficService.classify`                             | last block of `edge-trust.middleware.spec.ts` |
+| The secret cannot be confused with a token secret                            | boot refuses `EDGE_ASSERTION_SECRET` equal to `JWT_SECRET`/`MFA_ENCRYPTION_KEY`, or shorter than 32 chars | `env.schema.ts` validation                    |
+
+What this does **not** do: it does not authenticate Cloudflare. It authenticates _our own
+web tier_. The reason a direct request to the API cannot arrive at all is that the API Worker
+has no public hostname (`workers_only` bindings — [cloudflare-architecture.md](cloudflare-architecture.md)
+ADR CF-2). The assertion is the second lock, not the door.
+
 ## 3. Attackers
 
 | ID  | Attacker                | Capability                                                     | Primary goals                                                               |
@@ -285,7 +313,18 @@ Required test suites: authorization matrix (role × endpoint × ownership), IDOR
 9. **Logs on a compromised host.** Hash-chained audit protects _integrity of the chain_; an attacker with root can delete the whole file. Off-host shipping (append-only) is required in deployment and is the mitigation, not a guarantee.
 10. **Denial of service below the WAF.** Origin-level floods that resemble legitimate traffic can still degrade the service; the WAF/CDN and per-IP limits raise the cost, they don't eliminate it.
 11. **`?st=` token in a shared URL.** A guest forwarding their session link lets someone else order on their bill; cleared on close, and the exposure is one open tab.
-12. **Insider abuse of read access.** Waiters can see table history by design; the audit trail records access to sensitive admin views, but broad read access to non-financial data is accepted for operations.
+12. **Uploaded media on Cloudflare.** A container's writable disk is ephemeral, so a scan
+    stored on the filesystem outlives neither a deploy nor a sleep while its database row
+    survives. Launch blocker #17 names the fix (object storage or the database); until then
+    the compose path's named volume is the only durable location for a photo.
+13. **One container, one availability domain (Cloudflare).** Socket.IO holds rooms in
+    process memory, so a second instance would split the realtime layer; the deployment runs
+    exactly one and accepts that a container crash is a short outage
+    ([cloudflare-architecture.md](cloudflare-architecture.md) ADR CF-8).
+14. **In-memory rate limits reset on restart (Cloudflare).** A deploy, an OOM or a sleep
+    clears the counters (D-38). Cloudflare's own rate-limit rules cover the flood case and do
+    not reset; a targeted per-account attempt gets a fresh window after a restart.
+15. **Insider abuse of read access.** Waiters can see table history by design; the audit trail records access to sensitive admin views, but broad read access to non-financial data is accepted for operations.
 
 ## 16. Where each control lands (implementation map)
 

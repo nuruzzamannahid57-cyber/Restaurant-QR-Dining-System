@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { edgeAssertionForRequest, EDGE_ASSERTION_HEADER } from './lib/edge-assertion';
 
 /**
  * A strict, nonce-based Content-Security-Policy for every document.
@@ -14,7 +15,7 @@ import { NextResponse, type NextRequest } from 'next/server';
  * style attribute during streaming; a style attribute cannot exfiltrate a token
  * the way a script can, and the value is documented rather than pretended away.
  */
-export function middleware(request: NextRequest): NextResponse {
+export async function middleware(request: NextRequest): Promise<NextResponse> {
   const nonce = Buffer.from(crypto.randomUUID()).toString('base64');
   const isDev = process.env.NODE_ENV !== 'production';
 
@@ -41,6 +42,15 @@ export function middleware(request: NextRequest): NextResponse {
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set('x-nonce', nonce);
   requestHeaders.set('content-security-policy', policy);
+
+  /*
+   * The API sits behind this Worker on the Cloudflare deployment, so it cannot see the
+   * guest's address unless we vouch for it. Signed here, verified there; on the compose
+   * path there is no secret and no `cf-connecting-ip`, so no header is added and the
+   * API's Caddy rule keeps working (apps/web/src/lib/edge-assertion.ts).
+   */
+  const assertion = await edgeAssertionForRequest(request.headers);
+  if (assertion) requestHeaders.set(EDGE_ASSERTION_HEADER, assertion);
 
   const response = NextResponse.next({ request: { headers: requestHeaders } });
   response.headers.set('content-security-policy', policy);

@@ -1,6 +1,6 @@
 import request from 'supertest';
 import { generateSessionToken, hashSessionToken } from '../src/floor/tokens';
-import { businessDayLabel } from '../src/common/business-time';
+import { businessDayLabel, businessDayStart } from '../src/common/business-time';
 import { toPaisa } from '@qrdining/shared';
 import {
   createStaff,
@@ -77,7 +77,15 @@ describe('analytics: admin reporting', () => {
       tableId,
       status: 'ACTIVE',
       origin: 'STAFF_OPEN',
-      startedAt: new Date(now.getTime() - 45 * 60_000),
+      // Inside *this business day*, even when the suite runs just after local midnight:
+      // a session that began 45 minutes ago at 00:16 Dhaka began yesterday, and then
+      // "today's turnover" is legitimately zero. The fixture must not straddle midnight.
+      startedAt: new Date(
+        Math.max(
+          now.getTime() - 45 * 60_000,
+          businessDayStart(businessDayLabel(now)).getTime() + 60_000,
+        ),
+      ),
       lastSeenAt: now,
       expiresAt: new Date(now.getTime() + 3_600_000),
       closedAt: null,

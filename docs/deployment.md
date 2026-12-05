@@ -5,6 +5,15 @@ stack, a reverse proxy that terminates TLS, encrypted off-site backups and the C
 that sits in front of all of it. Local development is `docker-compose.yml`; nothing
 in this document is required to run the app on a laptop.
 
+There are two production shapes, and this document covers both:
+
+- **compose on a VPS** (everything below, and the default) — Caddy, two networks, a
+  database and a scanner on the same host;
+- **Cloudflare Workers + Containers** — the same images and the same contracts on
+  Cloudflare's platform, with an HMAC edge assertion instead of a trusted proxy CIDR.
+  That shape is specified in [cloudflare-architecture.md](cloudflare-architecture.md);
+  §7 below is the edge configuration both shapes share.
+
 Related: [security.md](security.md) (controls and threat model),
 [oncall.md](oncall.md) (what to do when an alert fires),
 [deploy/backup/README.md](../deploy/backup/README.md) (restore drills),
@@ -225,6 +234,12 @@ two hops at most and Caddy is the only writer the API listens to.
 
 ## 7. Cloudflare / WAF guidance
 
+This section is about **Cloudflare in front of an origin** (the compose shape). The rules
+are the same when the origin is Cloudflare itself; the differences — a service binding
+instead of a hostname, and a signed client address instead of `X-Forwarded-For` — are in
+[cloudflare-architecture.md](cloudflare-architecture.md) and
+[`../infra/cloudflare/waf/rules.md`](../infra/cloudflare/waf/rules.md).
+
 1. DNS proxied (orange cloud); origin IPs allowlisted to Cloudflare ranges at the
    host firewall — `ufw allow from <cf-range> to any port 443`.
 2. **SSL/TLS mode: Full (strict)** — never Flexible (that would leave the origin
@@ -241,6 +256,11 @@ two hops at most and Caddy is the only writer the API listens to.
 8. Cache: _do not_ cache `/api/*`. Cache only immutable Next.js build assets.
 9. Turn on Cloudflare's log retention, and stream security events to the same S3
    bucket as the app logs so one archive answers "what happened".
+
+10. **Edge rate limits are not the app's rate limits.** The app's counters are per process
+    and reset on restart ([decisions.md](decisions.md) D-38); Cloudflare's rules are the
+    layer that survives that restart. Configure both, and do not raise one because the
+    other exists.
 
 If the CDN is not used (single-venue, no domain yet), Caddy terminates TLS directly
 with ACME HTTP-01 on port 80; keep the same header and limit configuration and add
@@ -302,15 +322,16 @@ bumps). A tag is mutable; a SHA is not.
 
 ## 10. Environment matrix
 
-| Setting           | Local                | Staging                                  | Production                      |
-| ----------------- | -------------------- | ---------------------------------------- | ------------------------------- |
-| `PERSISTENCE`     | `memory` or `prisma` | `prisma`                                 | `prisma` (memory refused)       |
-| `PAYMENT_GATEWAY` | `mock`               | `sslcommerz` + `SSLCOMMERZ_SANDBOX=true` | `sslcommerz`, sandbox **false** |
-| `MAIL_TRANSPORT`  | `recording`          | `smtp` (test mailbox)                    | `smtp`                          |
-| `CLAMAV_HOST`     | optional             | required                                 | required                        |
-| `COOKIE_SECURE`   | false                | true                                     | true (false refused)            |
-| `LOG_LEVEL`       | `debug`              | `info`                                   | `info` (`debug` refused)        |
-| Data              | seeded               | seeded, never guest PII                  | real                            |
+| Setting           | Local                | Staging                                  | Production                                 |
+| ----------------- | -------------------- | ---------------------------------------- | ------------------------------------------ |
+| `PERSISTENCE`     | `memory` or `prisma` | `prisma`                                 | `prisma` (memory refused)                  |
+| `PAYMENT_GATEWAY` | `mock`               | `sslcommerz` + `SSLCOMMERZ_SANDBOX=true` | `sslcommerz`, sandbox **false**            |
+| `MAIL_TRANSPORT`  | `recording`          | `smtp` (test mailbox)                    | `smtp`                                     |
+| `CLAMAV_HOST`     | optional             | required                                 | required                                   |
+| `EDGE_TRUST_MODE` | `off`                | `optional` (migration) or `required`     | `off` on compose, `required` on Cloudflare |
+| `COOKIE_SECURE`   | false                | true                                     | true (false refused)                       |
+| `LOG_LEVEL`       | `debug`              | `info`                                   | `info` (`debug` refused)                   |
+| Data              | seeded               | seeded, never guest PII                  | real                                       |
 
 ---
 

@@ -5,6 +5,7 @@ import { buildProblem } from './common/problem';
 import { AppConfigService } from './config/config.module';
 import { corsMiddleware } from './security/cors.middleware';
 import { securityHeaders } from './security/headers.middleware';
+import { edgeTrust } from './traffic/edge-trust.middleware';
 
 /**
  * HTTP-level configuration shared by `main.ts` and the test harness, so the app
@@ -22,6 +23,16 @@ export function configureApp(app: NestExpressApplication, config: AppConfigServi
 
   app.use(securityHeaders({ hsts: settings.hstsEnabled }));
   app.use(corsMiddleware(settings.corsOrigins, settings.isProduction));
+  // Identity is established before anything reads it: a Cloudflare deployment refuses any
+  // request that does not carry a Worker-signed address, and every deployment strips the
+  // forwarding headers a client is not allowed to author (ADR D-47).
+  app.use(
+    edgeTrust({
+      mode: settings.edgeTrust.mode,
+      secret: settings.edgeTrust.secret,
+      maxSkewSeconds: settings.edgeTrust.maxSkewSeconds,
+    }),
+  );
 
   const limit = settings.maxBodyBytes;
   // Payment webhooks are verified against the *exact* bytes the gateway signed, so

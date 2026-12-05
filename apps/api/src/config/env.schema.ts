@@ -93,6 +93,12 @@ export interface AppConfig {
   readonly corsOrigins: readonly string[];
   readonly trustedProxyCidrs: readonly string[];
   readonly trustedProxyHops: number;
+  /** Worker → Container identity: the only source of a client address we believe. */
+  readonly edgeTrust: {
+    readonly mode: 'off' | 'optional' | 'required';
+    readonly secret: string | null;
+    readonly maxSkewSeconds: number;
+  };
   /**
    * Seed for `RestaurantSettings.venueIpRanges`, used only while the stored list is
    * still empty (first boot). The admin UI is authoritative afterwards: the venue
@@ -238,6 +244,11 @@ const envSchema = z.object({
   CORS_ORIGINS: csv,
   TRUSTED_PROXY_CIDRS: csv,
   TRUSTED_PROXY_HOPS: intFromEnv(1, 0, 5),
+  // Worker → Container identity (ADR D-47). `off` is the compose/VPS path; Cloudflare
+  // deployments must run `required`, because the container has no public port.
+  EDGE_TRUST_MODE: z.enum(['off', 'optional', 'required']).default('off'),
+  EDGE_ASSERTION_SECRET: z.string().optional(),
+  EDGE_ASSERTION_MAX_SKEW_SECONDS: intFromEnv(90, 30, 300),
   VENUE_IP_RANGES: csv,
   // Uploads: an antivirus host is mandatory in production, and the two stand-ins
   // are refused there by name rather than by accident.
@@ -641,6 +652,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     }
   }
 
+  if (e.EDGE_TRUST_MODE !== 'off') {
+    const secret = e.EDGE_ASSERTION_SECRET;
+    if (!secret || secret.length < 32) {
+      problems.push(
+        'EDGE_ASSERTION_SECRET must be at least 32 characters when EDGE_TRUST_MODE is set',
+      );
+    } else if (
+      secret === e.JWT_SECRET ||
+      (e.MFA_ENCRYPTION_KEY && secret === e.MFA_ENCRYPTION_KEY)
+    ) {
+      problems.push(
+        'EDGE_ASSERTION_SECRET must be a secret of its own, not a reuse of JWT_SECRET or MFA_ENCRYPTION_KEY',
+      );
+    }
+  }
+
   const cookieSecure = e.COOKIE_SECURE ?? isProduction;
 
   const payments = validatePayments(e, isProduction, problems);
@@ -665,6 +692,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     corsOrigins: Object.freeze([...e.CORS_ORIGINS]),
     trustedProxyCidrs: Object.freeze([...e.TRUSTED_PROXY_CIDRS]),
     trustedProxyHops: e.TRUSTED_PROXY_HOPS,
+    edgeTrust: Object.freeze({
+      mode: e.EDGE_TRUST_MODE,
+      secret: e.EDGE_ASSERTION_SECRET ?? null,
+      maxSkewSeconds: e.EDGE_ASSERTION_MAX_SKEW_SECONDS,
+    }),
     venueIpRangesSeed: Object.freeze([...e.VENUE_IP_RANGES]),
     logLevel: e.LOG_LEVEL,
     hstsEnabled: e.HSTS_ENABLED ?? isProduction,

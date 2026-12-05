@@ -3,7 +3,10 @@ import { ConfigValidationError, inspectSecret, loadConfig } from './env.schema';
 
 const STRONG_JWT = 'a-strong-signing-key-0123456789-abcdefghijklmnop';
 const STRONG_MFA_KEY = Buffer.from('0123456789abcdef0123456789abcdef', 'utf8').toString('base64');
-const STRONG_MOCK_SECRET = 'f3a9c1e7b5d20846ac91fe3b7d5c2a08e6b4d1f9a7c3e5b8';
+// A fixture, spelled out rather than random: it must differ from RETIRED_MOCK_SECRET,
+// nothing else about it matters, and a 48-hex string here is one secret scanner away from
+// a permanent red check.
+const STRONG_MOCK_SECRET = 'mock-gateway-fixture-not-a-credential';
 const SSLCOMMERZ_CREDENTIALS = {
   SSLCOMMERZ_STORE_ID: 'bhojonlive',
   SSLCOMMERZ_STORE_PASSWORD: 'live-store-password-9d2f',
@@ -307,5 +310,48 @@ describe('mail configuration fails closed (D-39)', () => {
     ).join('\n');
     expect(problems).toContain('MAIL_FROM_NAME must not contain line breaks');
     expect(problems).toContain('MAIL_REPLY_TO must be a bare email address');
+  });
+});
+
+describe('the edge assertion secret is a secret of its own (ADR D-47)', () => {
+  const SECRET = 'edge-secret-edge-secret-edge-secret-32';
+
+  it('is not needed when no edge is signing (the compose path)', () => {
+    const config = loadConfig(productionEnv());
+    expect(config.edgeTrust).toEqual({ mode: 'off', secret: null, maxSkewSeconds: 90 });
+  });
+
+  it('accepts a Cloudflare deployment that runs in required mode', () => {
+    const config = loadConfig(
+      productionEnv({ EDGE_TRUST_MODE: 'required', EDGE_ASSERTION_SECRET: SECRET }),
+    );
+    expect(config.edgeTrust.mode).toBe('required');
+    expect(config.edgeTrust.secret).toBe(SECRET);
+  });
+
+  it('refuses a mode without a secret, because the container would accept nothing', () => {
+    const problems = problemsOf(productionEnv({ EDGE_TRUST_MODE: 'required' }));
+    expect(problems.join('\n')).toMatch(/EDGE_ASSERTION_SECRET must be at least 32/);
+  });
+
+  it('refuses a short secret', () => {
+    const problems = problemsOf(
+      productionEnv({ EDGE_TRUST_MODE: 'optional', EDGE_ASSERTION_SECRET: 'too-short' }),
+    );
+    expect(problems.join('\n')).toMatch(/EDGE_ASSERTION_SECRET must be at least 32/);
+  });
+
+  it('refuses reusing the JWT signing key', () => {
+    const problems = problemsOf(
+      productionEnv({ EDGE_TRUST_MODE: 'required', EDGE_ASSERTION_SECRET: STRONG_JWT }),
+    );
+    expect(problems.join('\n')).toMatch(/must be a secret of its own/);
+  });
+
+  it('refuses reusing the MFA encryption key', () => {
+    const problems = problemsOf(
+      productionEnv({ EDGE_TRUST_MODE: 'required', EDGE_ASSERTION_SECRET: STRONG_MFA_KEY }),
+    );
+    expect(problems.join('\n')).toMatch(/must be a secret of its own/);
   });
 });

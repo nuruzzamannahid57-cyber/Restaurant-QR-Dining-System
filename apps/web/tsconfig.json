@@ -21,5 +21,12 @@
     "paths": { "@/*": ["./src/*"] }
   },
   "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
-  "exclude": ["node_modules", "e2e"]
+  "exclude": [
+    "node_modules",
+    "e2e",
+    // Both import build output / Cloudflare-only modules that exist at deploy time and
+    // are never imported by the app: see infra/cloudflare/README.md.
+    "cloudflare-worker.ts",
+    "open-next.config.ts"
+  ]
 }

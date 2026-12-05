@@ -14,6 +14,7 @@
  *    than queuing behind each other and holding connections open.
  */
 import { Injectable } from '@nestjs/common';
+import { businessDayLabel, businessDayStart } from '../common/business-time';
 import { ApiError } from '../common/problem';
 
 export const MAX_RANGE_DAYS = 366;
@@ -108,7 +109,9 @@ function parseDate(raw: string | undefined, field: string): Date {
       errors: [{ path: field, message: 'Expected YYYY-MM-DD.' }],
     });
   }
-  const date = new Date(`${raw}T00:00:00.000Z`);
+  // Parsed as the start of the *business* day, not UTC midnight: the two differ by six
+  // hours, and the difference is every order placed between midnight and 06:00 in Dhaka.
+  const date = businessDayStart(raw);
   if (Number.isNaN(date.getTime())) {
     throw new ApiError('VALIDATION_FAILED', `\`${field}\` is not a real date.`);
   }
@@ -116,5 +119,7 @@ function parseDate(raw: string | undefined, field: string): Date {
 }
 
 function isoDay(date: Date): string {
-  return date.toISOString().slice(0, 10);
+  // Not `toISOString().slice(0, 10)`: a window that starts at 18:00 UTC is the *next*
+  // business day, and labelling it with the UTC date would shift every range by one.
+  return businessDayLabel(date);
 }
