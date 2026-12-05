@@ -40,7 +40,14 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
       - name: Tests
-        run: npm run test -w @qrdining/api -- --coverage
+        run: |
+          set +e
+          npm run test -w @qrdining/api -- --coverage > /tmp/api-tests.log 2>&1
+          status=$?
+          if [ $status -ne 0 ]; then
+            tail -40 /tmp/api-tests.log | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
+          fi
+          exit $status
       - name: Upload coverage
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
