@@ -40,6 +40,10 @@ Items 16–20 are Cloudflare-shaped: they exist because that deployment is speci
 is the one that can lose data** — a container's disk is ephemeral, so a deploy can leave
 photo rows pointing at files that no longer exist.
 
+Item 1 can be _assisted_ by a self-hosted agent (PentAGI — see
+[pen-test-pack.md](pen-test-pack.md) §7) but not replaced by one: an agent's finding is a
+lead to reproduce, and the signed report a person writes is what closes the item.
+
 An item may be _accepted_ rather than closed — but only in writing, by the owner, with
 the residual risk named. That is how this list stays honest.
 

@@ -87,3 +87,97 @@ fix commit, retest date).
 A finding is not closed by a fix alone: the retest result and the commit that fixed
 it go in the same row. Findings that are accepted rather than fixed are recorded in
 `docs/traceability.md` with an owner and a compensating control.
+
+## 7. AI-agent assist (PentAGI)
+
+[PentAGI](https://github.com/vxcontrol/pentagi) is a self-hosted, multi-agent pentest
+platform: a Go backend, a React console, and a Docker stack (PostgreSQL/pgvector, a headless
+scraper, optionally Neo4j for Graphiti memory and Langfuse for tracing) whose agents plan and
+execute reconnaissance and exploitation against a **running target** with an LLM driving the
+loop. It is a force multiplier for the engagement in §1. It is not a substitute for it: an
+agent's finding is a lead, and only a reproduced one is a finding.
+
+### 7.1 What it cannot do, and where it was not run
+
+It was **not installed in the repository's CI and not run to check this codebase**. That is a
+statement about capability, not a choice:
+
+| Requirement (from its README)     | This project's CI                                                         | The environment this branch was written in            |
+| --------------------------------- | ------------------------------------------------------------------------- | ----------------------------------------------------- |
+| Docker + Compose                  | `ubuntu-latest` runners have Docker, but a scan needs a live staging host | no `docker`, `podman`, `docker-compose` or `/dev/kvm` |
+| ≥ 2 vCPU, 4 GB RAM, 20 GB disk    | not provisioned for a scan job                                            | not provisioned                                       |
+| An LLM provider key with a budget | would be a credential in a PR pipeline                                    | not available, and never requested                    |
+| A deployed target to attack       | staging exists only after `docs/go-live.md`                               | none                                                  |
+
+Two consequences worth writing down, because both are tempting mistakes:
+
+- **Pointing it at this repository does nothing.** It does not read source; static analysis
+  is what `semgrep`, CodeQL, Trivy and `secretlint` already do on every push, and those are
+  clean on this branch (see §7.4).
+- **Pointing it at production is out of scope** (see §1) and would be indistinguishable from
+  an attack: it runs destructive tooling by design.
+
+### 7.2 Running it (technical owner, on the engagement host)
+
+```bash
+# 1. A host of its own, not the staging host: the stack publishes ports and runs scanners.
+mkdir pentagi && cd pentagi
+git clone --depth 1 https://github.com/vxcontrol/pentagi.git .
+
+# 2. Configuration. One LLM provider is enough; the key is the budget control.
+cp .env.example .env
+#    OPEN_AI_KEY=…        or ANTHROPIC_API_KEY=…  or GEMINI_API_KEY=…
+#    PENTAGI_LISTEN_IP=127.0.0.1   (the console listens on :8443; reach it over an SSH tunnel)
+#    plus the three example*.provider.yml files the compose file mounts
+
+# 3. Start, then open http://127.0.0.1:8443 through the tunnel.
+docker compose up -d
+docker compose ps
+```
+
+The upstream installer (`./installer`) does the same steps with a TUI, including provider
+tests; the manual path above is what this document assumes, because it leaves a `.env` a
+reviewer can read.
+
+### 7.3 Rules of engagement for an agent
+
+An autonomous agent will not ask whether it is allowed. So the guardrails are set before the
+first flow starts:
+
+| Guardrail   | How                                                                                                                                                                                      |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Target      | staging URL only (§1). Never production, never the SSLCommerz panel, never the mail provider — third parties are not in scope and a scan of them is an attack on someone else's systems. |
+| Network     | the engagement host reaches staging and nothing else it does not need; no credentials for the production database or Cloudflare account on that host.                                    |
+| Money       | a dedicated LLM key with a hard spend cap and no other use. An autonomous run can consume tokens for hours.                                                                              |
+| Payments    | staging uses `SSLCOMMERZ_SANDBOX=true` and the sandbox credential only. Live payment keys are never present on staging.                                                                  |
+| Window      | the same agreed window as the human test; a scanner in the flow during service is indistinguishable from an incident.                                                                    |
+| Kill switch | `docker compose down` (and revoking the LLM key) stops everything; agreed with the technical owner before the first flow.                                                                |
+| Evidence    | every finding is captured with its flow id, request/response and a screenshot, because an agent's narration is not evidence.                                                             |
+| Disclosure  | the agent's report is an internal artefact. The owner-facing report stays the human tester's signed one (launch blocker #1).                                                             |
+
+### 7.4 What to point it at first
+
+The same list as §5, ordered by what an agent is actually good at: crawling the guest PWA and
+staff consoles, then hammering the endpoints that carry state. Add the surface this branch
+introduced:
+
+- `x-qrdining-edge`: try to reach the API Worker directly, then try to forge or replay an
+  assertion, then smuggle `X-Forwarded-For` past the web tier. Expected: `403
+UNTRUSTED_EDGE`, or a connection that never comes back (the Worker has no public hostname).
+- `/api/*` through the web tier with a body larger than the API's ceiling, and with a
+  `Content-Type` the API does not accept.
+- Socket.IO: connect without a session, then flood a room; the per-socket budget is the
+  control (§5).
+- Uploads: a file that is not an image, an image that is also an archive, and a request that
+  arrives while clamd is down (uploads must fail closed, not open).
+- Coupons and payment velocity across two tables sharing an address, which is the case an
+  agent's parallelism actually finds and a human test rarely races.
+
+### 7.5 Static gates that did run here
+
+Recorded so nobody re-runs them to find out: `semgrep` with the `p/secrets` and OWASP rule
+sets, plus the dockerfile/bash/yaml/json packs, at ERROR severity over the whole repository —
+no findings on this branch; `npm audit --omit=dev` — 0 vulnerabilities; and the CI gates
+(CodeQL, Trivy, secretlint, dependency audit) green. Those cover the classes of defect a
+source reader can see. What PentAGI adds is the classes only a running target shows:
+authorisation gaps across sessions, races, and state machines pushed into corners.
