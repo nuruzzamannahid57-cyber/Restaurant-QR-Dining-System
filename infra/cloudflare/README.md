@@ -115,7 +115,8 @@ cd -
 #    Dashboard → Workers → qrdining-web → Settings → Domains & Routes → Add custom domain.
 #    Attach it to the WEB Worker only. qrdining-api has no route, no workers.dev hostname and
 #    no preview URL: the service binding is the only way in (ADR CF-2). If you find yourself
-#    adding a hostname for it, stop — that undoes the isolation the smoke script checks.
+#    adding a hostname for it, stop — unless the web tier is Vercel, in which case read the
+#    next section instead of this step.
 
 # 5. Prove it.
 sh scripts/cloudflare/smoke.sh https://menu.example.com https://qrdining-api.<account>.workers.dev
@@ -124,6 +125,54 @@ sh scripts/cloudflare/smoke.sh https://menu.example.com https://qrdining-api.<ac
 The last argument is optional, and it is the only way to prove the negative that matters
 most: that the API is not reachable from the internet. Without it the smoke script reports
 that check as _skipped_ rather than passed.
+
+### If the web tier is Vercel (hybrid)
+
+[`docs/vercel-architecture.md`](../../docs/vercel-architecture.md) puts the Next.js app on
+Vercel and keeps the API here. That changes steps 3 and 4: there is no web Worker, and the
+API Worker **does** need a hostname, because a service binding cannot cross platforms. This
+is decision **CF-14** — read it before you do it, because it is the one deployment in this
+repository where the API is reachable from the internet.
+
+```bash
+# 2 (hybrid). Same as step 2, plus the one flag that makes the Worker addressable.
+cd infra/cloudflare/api
+npm ci
+sed -e "s/REPLACE_WITH_RELEASE_DIGEST/sha256:<digest>/" \
+    -e 's/"workers_dev": false/"workers_dev": true/' \
+    wrangler.jsonc > wrangler.deploy.jsonc
+npx wrangler secret put EDGE_ASSERTION_SECRET -c wrangler.deploy.jsonc   # same value as Vercel
+npx wrangler deploy -c wrangler.deploy.jsonc
+# → https://qrdining-api.<account>.workers.dev
+
+# 3 (hybrid). Nothing to deploy: Vercel builds the app (step 3 of the first block is for
+#    the Cloudflare web Worker and does not run).
+
+# 4 (hybrid). In Vercel → qrdining-web → Settings → Environment Variables:
+#      API_ORIGIN            = https://qrdining-api.<account>.workers.dev
+#      EDGE_CLIENT_IP_SOURCE = vercel
+#      EDGE_ASSERTION_SECRET = the same value, type encrypted
+#    API_ORIGIN is baked into the /api rewrite at build time, so redeploy afterwards.
+
+# 5 (hybrid). Prove it — the second argument is now mandatory, not optional.
+sh scripts/cloudflare/smoke.sh https://qrdining-web-cyberking.vercel.app \
+  https://qrdining-api.<account>.workers.dev
+```
+
+A `403` from the API host is the design working, not a fault: without a signed assertion
+there is nothing to answer. What you are checking is that it is a `403` and not an answer.
+
+Two things this shape costs, stated plainly:
+
+- **No WAF on `workers.dev`.** Rules live on a zone, and `<account>.workers.dev` is not one,
+  so the rate limits in [`waf/rules.md`](waf/rules.md) cannot be attached. If you want them,
+  put the API on `api.<your-domain>` with `"routes"` in the rendered config and add the rules
+  for that hostname — then the assertion _and_ the edge limits are in front of the container.
+- **`EDGE_TRUST_MODE=optional` is not available as a rotation shortcut here.** The step-1
+  trick in _Rotating_ below is safe on the binding path because the container has no public
+  port. With a public hostname it would briefly accept unsigned traffic from anyone. Rotate
+  by deploying the new secret to Vercel and the Worker within the same minute instead, or
+  accept a short outage at a time you choose.
 
 ## What a first deploy still does not give you
 
@@ -137,7 +186,9 @@ Say these out loud before someone expects them:
 
 ## Deploying after that
 
-Push a `v*` tag, or run **Deploy (Cloudflare)** from the Actions tab. The workflow does
+Push a `v*` tag, or run **Deploy (Cloudflare)** from the Actions tab. The workflow deploys
+both Workers and assumes the web tier is a Worker; on the hybrid path, run step 2 by hand and
+let Vercel deploy itself from the branch. The workflow does
 steps 0–3 and 5 with the digest it built, and is gated on the repository variable
 `CLOUDFLARE_DEPLOY_ENABLED=true` so a fork cannot deploy into someone else's account.
 
@@ -149,7 +200,9 @@ Repository secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `DATABASE_U
 The web Worker signs, the API verifies. During a rotation both values must be accepted, so:
 
 1. Set `EDGE_TRUST_MODE=optional` on the API Worker (it accepts a missing assertion for the
-   length of the change; the container is still unreachable from outside).
+   length of the change; the container is still unreachable from outside — **only** on the
+   binding path; on the hybrid path with a public hostname, do not do this, see the note
+   above).
 2. Set the new secret on the **API** Worker, deploy, confirm `/api/health/ready` is ok.
 3. Set the new secret on the **web** Worker, deploy, confirm a guest page renders.
 4. Set `EDGE_TRUST_MODE=required` on the API Worker, deploy, run the smoke script.

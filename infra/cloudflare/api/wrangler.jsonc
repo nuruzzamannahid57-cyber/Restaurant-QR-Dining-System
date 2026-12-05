@@ -11,6 +11,9 @@
   "compatibility_date": "2026-08-04",
   "compatibility_flags": ["nodejs_compat"],
   // Not reachable from the internet: no workers.dev hostname, no preview URLs, no route.
+  // The single exception is a web tier that is not a Worker (Vercel) — then this must be
+  // flipped to true and the HMAC assertion becomes the only gate. Decision: ADR CF-14;
+  // the exact command is in infra/cloudflare/README.md, "If the web tier is Vercel".
   "workers_dev": false,
   "preview_urls": false,
   "routes": [],
@@ -25,8 +28,12 @@
       "class_name": "ApiContainer",
       // Pinned by digest, never by tag: the image that was scanned and signed in the
       // release job is the image that runs (release.yml publishes `@sha256:…`).
-      // The deploy workflow substitutes the digest; see README.md §"Deploy".
-      "image": "ghcr.io/OWNER/REPO-api@sha256:REPLACE_WITH_RELEASE_DIGEST",
+      //
+      // The placeholder is the *whole* digest, algorithm included — not just the hex. Both
+      // the workflow and the README substitute `sha256:<hex>` for it, and keeping `sha256:`
+      // outside the placeholder is what stops the result from being `@sha256:sha256:<hex>`,
+      // an image reference Cloudflare would reject at deploy time.
+      "image": "ghcr.io/OWNER/REPO-api@REPLACE_WITH_RELEASE_DIGEST",
       // 2 GiB because clamd lives in this image (ADR CF-6): the scanner needs ~1.2 GiB
       // resident once signatures are loaded, on top of Node and Prisma.
       "instance_type": "standard-2",

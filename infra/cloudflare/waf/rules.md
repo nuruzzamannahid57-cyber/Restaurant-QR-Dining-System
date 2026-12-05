@@ -62,6 +62,23 @@ and they stay where they are.
 | `/api/*`                | requests per IP | 600 / minute | block 1 minute                       |
 | everything else         | requests per IP | 300 / minute | managed challenge                    |
 
+### 3a. If the API has its own hostname (hybrid, ADR CF-14)
+
+The rules above live on the web zone and cover `/api/*` as the web tier sees it. When the web
+tier is Vercel, the API Worker is addressed directly and those rules never see the request.
+Add a separate ruleset on the API hostname — if it has one:
+
+| Path        | Rule            | Value        | Mitigation     |
+| ----------- | --------------- | ------------ | -------------- |
+| `/health/*` | requests per IP | 60 / minute  | block 1 minute |
+| everything  | requests per IP | 300 / minute | block 1 minute |
+
+Two limits on what this can do. **It only exists on a zone**: a `<account>.workers.dev`
+hostname is not attached to your zone, so no WAF rule and no rate limit applies to it — there
+the signed assertion is the only defence, which is the cost CF-14 records. And **it cannot
+allowlist Vercel**, because Vercel's egress is not a fixed, publishable set of addresses; a
+rule that tried would break on their next deploy.
+
 The webhook ceiling is deliberately generous: SSLCommerz retries, and a refused webhook is
 a payment the app has to reconcile by hand. A flood against it is bounded by the gateway's
 own signing plus the app's idempotency, not by this number.

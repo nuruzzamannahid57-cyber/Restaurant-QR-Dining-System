@@ -28,11 +28,11 @@ deployment), [`deployment.md`](deployment.md) §7 (edge configuration),
                                               │ /api/*  (external rewrite)
                                               │ x-qrdining-edge: HMAC
                               ┌───────────────▼───────────────────────┐
-                              │ Container host (Railway / Fly / VPS)  │
-                              │  NestJS + Socket.IO      :3000        │
-                              │  clamd  127.0.0.1:3310 (sidecar)      │
-                              │  uploads on a persistent volume       │
-                              │  in-process timers (see §2)           │
+                              │ Cloudflare Containers                 │
+                              │  Worker: qrdining-api (public host)   │
+                              │  └ Container: NestJS + Socket.IO      │
+                              │      clamd 127.0.0.1:3310             │
+                              │      in-process timers (see §2)       │
                               └───────────────┬───────────────────────┘
                                               │ TLS
                                               ▼
@@ -45,6 +45,14 @@ deployment), [`deployment.md`](deployment.md) §7 (edge configuration),
 One origin for the browser. `/api/*` is a rewrite, not a redirect and not a second
 domain: the refresh cookie stays first-party, `__Host-` prefixes keep working, and the
 CSP's `connect-src 'self'` stays true.
+
+The API half is [`cloudflare-architecture.md`](cloudflare-architecture.md): the API Worker
+owns one container, and because the web tier is no longer a Worker it needs a hostname —
+decision **CF-14**, the one place in this repository where "the API is not addressable from
+the internet" stops being true. `EDGE_TRUST_MODE=required` holds the line instead: a request
+without a signed assertion is refused before any handler runs. Know the cost before deploying
+it — the assertion secret becomes the entire perimeter, and Vercel's egress cannot be
+allowlisted because it is not a fixed set of addresses.
 
 ## 2. Why the API cannot also live on Vercel
 
@@ -103,13 +111,21 @@ The API strips `x-vercel-forwarded-for` in every mode, alongside `cf-connecting-
 
 ## 5. Decisions
 
-### VD-1 — Vercel hosts the web tier only
+### VD-1 — Vercel hosts the web tier only, and the API runs on Cloudflare Containers
 
-Recorded in §2. The API runs on any container host that takes a Dockerfile (the
-repository's root `Dockerfile` builds it) with a persistent volume for uploads and a
-clamd sidecar. The compose stack in `docker-compose.prod.yml` already does all of this
-on one VPS; [`infra/cloudflare/api`](../infra/cloudflare/api) does it for Cloudflare
-Containers.
+The container host chosen for this deployment is Cloudflare Containers
+([`infra/cloudflare/api`](../infra/cloudflare/api)), because it is the only one of the
+candidates this repository already carries a reviewed configuration for: the image is
+pinned by digest, clamd runs on loopback inside it, and the Worker around it is the
+`qrdining-api` the Cloudflare documents describe. What it does **not** give is a
+persistent disk — a container's writable filesystem is ephemeral, so uploaded photos
+survive a restart only until the next deploy (launch blocker #17, unchanged by this
+document).
+
+The alternatives stay valid and are no worse: any host that runs the root `Dockerfile`
+with a volume and a clamd sidecar, or the single-VPS compose stack in
+`docker-compose.prod.yml` where the volume, the database and the backups are all on one
+machine.
 
 ### VD-2 — `/api/*` stays a same-origin rewrite
 
@@ -151,11 +167,11 @@ looking at the build, not for taking an order.
 
 On the **web** project (Vercel → Project → Settings → Environment Variables):
 
-| Variable                | Type      | Value                                                       | Needed by                       |
-| ----------------------- | --------- | ----------------------------------------------------------- | ------------------------------- |
-| `API_ORIGIN`            | plain     | `https://api.<your-domain>` — the API's public HTTPS origin | the rewrite, at build time      |
-| `EDGE_CLIENT_IP_SOURCE` | plain     | `vercel`                                                    | the middleware, at request time |
-| `EDGE_ASSERTION_SECRET` | encrypted | the same value the API has                                  | the middleware, at request time |
+| Variable                | Type      | Value                                                                    | Needed by                       |
+| ----------------------- | --------- | ------------------------------------------------------------------------ | ------------------------------- |
+| `API_ORIGIN`            | plain     | `https://qrdining-api.<account>.workers.dev` — the API Worker's hostname | the rewrite, at build time      |
+| `EDGE_CLIENT_IP_SOURCE` | plain     | `vercel`                                                                 | the middleware, at request time |
+| `EDGE_ASSERTION_SECRET` | encrypted | the same value the API has                                               | the middleware, at request time |
 
 `EDGE_ASSERTION_SECRET` must be at least 32 characters, and the API refuses to start if
 it equals `JWT_SECRET` or `MFA_ENCRYPTION_KEY`
@@ -173,8 +189,8 @@ On the **API** host, the production refusals in `env.schema.ts` are the checklis
 | `EDGE_TRUST_MODE`         | `required` — the API has no other caller                              |
 | `EDGE_ASSERTION_SECRET`   | identical to the web project's                                        |
 | `TRUSTED_PROXY_CIDRS`     | the container platform's private CIDR (or `172.28.0.0/24` on compose) |
-| `CORS_ORIGINS`            | `https://<web-domain>`                                                |
-| `PAYMENT_RETURN_BASE_URL` | `https://<web-domain>`                                                |
+| `CORS_ORIGINS`            | `https://qrdining-web-cyberking.vercel.app` (the web origin)          |
+| `PAYMENT_RETURN_BASE_URL` | the same origin                                                       |
 | `DATABASE_URL`            | session-mode pooler URL, `sslmode=require`                            |
 
 `TRUSTED_PROXY_CIDRS` stays required because it is the compose path's control; with
@@ -188,9 +204,11 @@ network the platform's own proxy sits on.
    commands; do not override them in the dashboard.
 2. **Set the three web variables** from §6. `API_ORIGIN` is baked into the rewrite at
    build time, so changing it needs a redeploy.
-3. **Deploy the API first**, and confirm `GET https://api.<domain>/health/ready` answers
-   without an assertion header. It will answer 403 if `EDGE_TRUST_MODE=required` — that
-   is the correct answer to a request that did not come through Vercel.
+3. **Deploy the API first** (`infra/cloudflare/README.md`, hybrid branch), then confirm
+   `GET https://qrdining-api.<account>.workers.dev/health/ready` answers **403** without an
+   assertion header. That is the correct answer to a request that did not come through
+   Vercel, and it is the only thing between a stranger and the container — read CF-14
+   before deciding it is inconvenient.
 4. **Deploy the web project**, then check in this order:
    ```
    curl -sS https://<web-domain>/healthz                       # {"status":"ok",...}
@@ -199,8 +217,15 @@ network the platform's own proxy sits on.
    ```
    The third should be 200 _through Vercel_ and impossible to reach directly on the API
    host without the signed header.
-5. **Point the domain** at the web project only. The API host keeps its platform
+5. **Point the domain** at the web project only. The API host keeps its `workers.dev`
    hostname; nothing in the browser is told it.
+
+**If you keep the `*.vercel.app` alias instead of a domain** — the current choice — the
+team's deployment protection answers it with a Vercel login page, and a guest cannot log in.
+Turn it off for this project before anyone scans a table card: Vercel → Project → Settings →
+Deployment Protection. It is on by default for a reason: the alias is public and guessable
+once it is off (which is what a guest menu is), and every preview build of this project
+becomes public with it.
 
 ## 8. Verified, unverified, and what to watch
 
