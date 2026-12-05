@@ -28,6 +28,36 @@ node tools/qr-cards/generate.mjs \
   table-cleaning cloth. Do **not** print on paper and tape it to the table: tape
   lifts, paper smears, and a smeared QR is a support call.
 
+## Test one link before you print
+
+Printing 24 A5 cards to discover that a token is stale is a wasted print run. One code is
+enough to walk to a table and scan:
+
+```bash
+node tools/qr-cards/qr-one.mjs \
+  --base-url https://order.example.com \
+  --token <the token from Admin → Tables> \
+  --out /tmp/table-7.png
+```
+
+`docs/table-cards/order-test-qr.png` is committed and encodes
+`https://qrdining-web-cyberking.vercel.app/t/deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef`
+— a deliberately fake 48-hex token, the shape `apps/api/src/floor/tokens.ts` issues. Be clear
+about what a fake token can and cannot prove:
+
+- **It proves routing.** The host serves `/t/<token>`, the guest shell boots, and the error
+  the guest sees is the app's own ("this table does not exist"), not a blank page or a 500.
+- **It cannot place an order.** The token is not a row in `tables`, so the API has nothing to
+  resolve. A real end-to-end test needs a table created through the admin console first —
+  `POST /admin/tables` returns the token exactly once, and `GET /admin/tables` afterwards
+  only reports that a token exists.
+- **On a deployment with no API behind it**, the guest shell stops at its error state before
+  the token is ever judged. That is the current Vercel deployment, and it is also why the
+  smoke script probes `/api/health/ready` before anything else.
+
+The QR is generated at error-correction level **H** and 1024 px, because it gets photographed
+off a screen more often than printed; `--width` changes the second number.
+
 ## Tamper-evident mounting
 
 A QR code on a table is a physical attack surface: anybody can print a sticker with
