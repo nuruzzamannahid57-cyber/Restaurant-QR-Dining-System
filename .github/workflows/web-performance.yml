@@ -122,7 +122,10 @@ jobs:
             }
           ' || true
           if [ $status -ne 0 ]; then
-            tail -15 /tmp/lhci-assert.log | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
+            # The reason is usually at the *top* of this log (a schema error or a thrown
+            # exception), while the useful assertion lines are at the bottom. Annotate both.
+            head -8 /tmp/lhci-assert.log | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
+            tail -8 /tmp/lhci-assert.log | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
           fi
           exit $status
 

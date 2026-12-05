@@ -30,7 +30,6 @@
     },
     "assertMatrix": [
       {
-        "_note": "Guest screens: the brief's budget, on an emulated mid-range Android over 4G.",
         "matchingUrlPattern": ".*/t/.*",
         "assertions": {
           "largest-contentful-paint": [
@@ -60,7 +59,6 @@
         }
       },
       {
-        "_note": "Staff screens render after an authenticated fetch, so their LCP includes a round trip to the API. They are used on a tablet or a laptop in the venue, never on a guest's phone, so the ceiling is 4 s rather than 2.5 \u2014 measured at 2.84 s when this was written.",
         "matchingUrlPattern": ".*/staff/.*",
         "assertions": {
           "largest-contentful-paint": [
