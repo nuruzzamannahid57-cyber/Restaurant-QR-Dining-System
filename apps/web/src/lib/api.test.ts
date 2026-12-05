@@ -2,14 +2,19 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError, describeError } from './api';
 import { setStaffAccessToken } from './tokens';
 
-function mockFetch(response: Partial<Response> & { json?: () => Promise<unknown> }) {
-  const spy = vi.fn(async () => ({
-    ok: response.status ? response.status < 400 : true,
-    status: response.status ?? 200,
-    statusText: 'OK',
-    headers: new Headers({ 'content-type': 'application/json' }),
-    json: response.json ?? (async () => ({})),
-  }));
+type FetchArgs = [input: RequestInfo | URL, init?: RequestInit];
+
+function mockFetch(response: { status?: number; json?: () => Promise<unknown> }) {
+  const spy = vi.fn<(...args: FetchArgs) => Promise<Response>>(async () => {
+    const status = response.status ?? 200;
+    return {
+      ok: status < 400,
+      status,
+      statusText: 'OK',
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: response.json ?? (async () => ({})),
+    } as unknown as Response;
+  });
   vi.stubGlobal('fetch', spy);
   return spy;
 }
@@ -43,10 +48,10 @@ describe('api client', () => {
   it('keeps the session token in a header, never in the URL', async () => {
     const fetchMock = mockFetch({ json: async () => [] });
     await api('/orders/current', { sessionToken: 'session-value' });
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).toBe('/api/orders/current');
     expect(url).not.toContain('session-value');
-    expect((init.headers as Record<string, string>)['X-Table-Session']).toBe('session-value');
+    expect((init?.headers as Record<string, string>)['X-Table-Session']).toBe('session-value');
   });
 
   it('surfaces a problem document as a typed error with its code', async () => {
@@ -93,7 +98,7 @@ describe('api client', () => {
     setStaffAccessToken('access-123');
     const fetchMock = mockFetch({ json: async () => ({}) });
     await api('/staff/tables');
-    const headers = (fetchMock.mock.calls[0]![1] as RequestInit).headers as Record<string, string>;
+    const headers = (fetchMock.mock.calls[0]![1]?.headers ?? {}) as Record<string, string>;
     expect(headers.Authorization).toBe('Bearer access-123');
   });
 });

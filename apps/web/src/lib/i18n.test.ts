@@ -17,10 +17,12 @@ describe('dictionary', () => {
   });
 
   it('does not leave English copy in the Bangla column', () => {
-    const suspicious = Object.entries(dictionary).filter(
-      ([key, value]) =>
-        value.bn === value.en && !key.startsWith('pay.') && !key.startsWith('admin.'),
-    );
+    const suspicious = Object.entries(dictionary).filter(([key, value]) => {
+      // The two columns are separate literal unions, so compare through `String`
+      // rather than asking TypeScript to prove a `never` overlap.
+      const same = String(value.bn) === String(value.en);
+      return same && !key.startsWith('pay.') && !key.startsWith('admin.');
+    });
     expect(suspicious.map(([key]) => key)).toEqual([]);
   });
 });
