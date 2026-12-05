@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Restore drill: prove that tonight's backup actually restores — every night.
 #
-#   PG_ADMIN_URL=postgresql://postgres:postgres@db:5432/postgres \
-#   SOURCE_DATABASE_URL=postgresql://qrdining_backup:...@db:5432/qrdining \
+#   PG_ADMIN_URL=postgresql://<owner-role>@db:5432/postgres \
+#   SOURCE_DATABASE_URL=postgresql://qrdining_backup@db:5432/qrdining \
 #   ./restore-drill.sh
 #
 # It takes a real backup, restores it into a scratch database, and compares the row

@@ -200,5 +200,8 @@ order → kitchen → pay → review flow is testable end-to-end without going l
 | Security operations                              | [docs/security-operations.md](docs/security-operations.md), [docs/incident-response.md](docs/incident-response.md), [docs/key-rotation.md](docs/key-rotation.md) |
 | What code cannot do                              | **[docs/launch-blockers.md](docs/launch-blockers.md)**                                                                                                           |
 
+Browser end-to-end tests run with `npm run test:e2e:web` (they start both servers
+themselves); they are not a CI job yet — see `docs/launch-blockers.md` item 16.
+
 Generate the printable QR cards with `node tools/qr-cards/generate.mjs` (see
 [docs/table-cards.md](docs/table-cards.md)); a sample PDF is committed.

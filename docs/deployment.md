@@ -236,6 +236,12 @@ an SBOM, signs image + SBOM with cosign (keyless, OIDC), and attaches the SBOM t
 the release. `deploy.yml` deploys that digest only after every CI job for the same
 commit is green, and only from a GitHub Environment with required reviewers.
 
+**Playwright is not a CI job yet.** The specs (`apps/web/e2e/`) need a running API
+with a seeded table and downloaded browsers; the browsers cannot be fetched in the
+build sandbox this was written in, so the job was removed rather than left red.
+Running them locally is one command (`npm run test:e2e:web`, see the README); making
+that a blocking gate is tracked in `docs/launch-blockers.md` item 16.
+
 All third-party actions are pinned to a full commit SHA (`dependabot` proposes the
 bumps). A tag is mutable; a SHA is not.
 

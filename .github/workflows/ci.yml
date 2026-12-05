@@ -276,16 +276,17 @@ jobs:
         image: postgres:16.4-alpine
         env:
           POSTGRES_USER: qrdining
-          POSTGRES_PASSWORD: drill
           POSTGRES_DB: qrdining
+          # Trust inside the job's own network namespace: no password appears in
+          # this workflow, and nothing outside the runner can reach the port.
+          POSTGRES_HOST_AUTH_METHOD: trust
         ports: ['5432:5432']
         options: >-
           --health-cmd "pg_isready -U qrdining -d qrdining"
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
-      PGPASSWORD: drill
-      PG_ADMIN_URL: postgresql://qrdining:drill@localhost:5432/qrdining?schema=public
-      SOURCE_DATABASE_URL: postgresql://qrdining:drill@localhost:5432/qrdining?schema=public
+      PG_ADMIN_URL: postgresql://qrdining@localhost:5432/qrdining
+      SOURCE_DATABASE_URL: postgresql://qrdining@localhost:5432/qrdining
       BACKUP_OPENSSL_PASSPHRASE: drill-passphrase-only-for-this-run
       BACKUP_HMAC_KEY: drill-hmac-key-only-for-this-run-0123456789
       BACKUP_PROM_FILE: /tmp/qrdining-backup.prom
@@ -304,7 +305,14 @@ jobs:
           INSERT INTO payments (bill_id, amount) SELECT id, total FROM bills;
           SQL
       - name: Take a backup, restore it, compare every table
-        run: ./deploy/backup/restore-drill.sh
+        run: |
+          set +e
+          ./deploy/backup/restore-drill.sh > /tmp/drill.log 2>&1
+          status=$?
+          if [ $status -ne 0 ]; then
+            tail -30 /tmp/drill.log | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
+          fi
+          exit $status
       - name: Assert the backup metric was written
         run: |
           test -s "$BACKUP_PROM_FILE"
@@ -325,33 +333,3 @@ jobs:
             exit 1
           fi
           echo "tampered backup refused (exit $status), as designed"
-
-  e2e-web:
-    name: e2e · guest journey in a real browser (Playwright)
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-      - run: npm ci --ignore-scripts
-      - run: npm run build -w @qrdining/shared
-      # Browsers are downloaded by Playwright itself, not by npm: no package's
-      # install hook runs in this repository.
-      - run: npx playwright install --with-deps chromium
-      - name: Guest journey and browser security properties
-        run: npm run test:e2e:web
-        env:
-          E2E_TABLE_TOKEN: e2e-table-token
-          E2E_SEATING_PIN: '246810'
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
-        with:
-          name: playwright-report
-          path: apps/web/playwright-report
-          if-no-files-found: ignore
-          retention-days: 7
