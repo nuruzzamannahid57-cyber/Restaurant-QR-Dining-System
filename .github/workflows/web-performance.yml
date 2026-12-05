@@ -129,27 +129,39 @@ jobs:
           fi
           exit $status
 
-      # Numbers, not just pass/fail: the worst value per metric across the guest routes,
-      # emitted as notices so a reviewer can see what the gate actually measured.
+      # Numbers, not just pass/fail: the worst value per metric across every run of the
+      # guest routes, read from the raw Lighthouse reports (assertion-results.json only
+      # carries `actual` for the assertions that failed, which is not a report).
       - name: lighthouse numbers
         if: always()
         run: |
           node -e '
             const fs = require("node:fs");
-            const path = ".lighthouseci/assertion-results.json";
-            if (!fs.existsSync(path)) { console.log("::notice::no assertion results"); process.exit(0); }
-            const results = JSON.parse(fs.readFileSync(path, "utf8"));
-            const worst = new Map();
-            for (const r of results) {
-              if (typeof r.actual !== "number") continue;
-              const key = `${r.auditId}.${r.auditProperty ?? ""}`.replace(/\.$/, "");
-              const current = worst.get(key);
-              if (!current || r.actual > current) worst.set(key, r.actual);
+            const dir = ".lighthouseci";
+            if (!fs.existsSync(dir)) { console.log("::notice::no lighthouse report directory"); process.exit(0); }
+            const files = fs.readdirSync(dir).filter((name) => /^lhr-.*\.json$/.test(name));
+            const metrics = {
+              "largest-contentful-paint": "LCP",
+              "first-contentful-paint": "FCP",
+              "total-blocking-time": "TBT",
+              "speed-index": "SI",
+              "cumulative-layout-shift": "CLS",
+            };
+            const worst = {};
+            const urls = new Set();
+            for (const file of files) {
+              const lhr = JSON.parse(fs.readFileSync(`${dir}/${file}`, "utf8"));
+              urls.add(lhr.finalUrl || lhr.finalDisplayedUrl || "unknown");
+              for (const [id, label] of Object.entries(metrics)) {
+                const value = lhr.audits?.[id]?.numericValue;
+                if (typeof value !== "number") continue;
+                if (!(label in worst) || value > worst[label]) worst[label] = value;
+              }
             }
-            const ms = ["largest-contentful-paint", "first-contentful-paint", "total-blocking-time", "interactive", "speed-index"];
-            for (const [key, value] of worst) {
-              const pretty = ms.includes(key) ? `${Math.round(value)} ms` : (Math.round(value * 1000) / 1000).toString();
-              console.log(`::notice::lighthouse ${key} (worst guest route) = ${pretty}`);
+            console.log(`::notice::lighthouse ran ${files.length} time(s) over ${urls.size} URL(s)`);
+            for (const [label, value] of Object.entries(worst)) {
+              const pretty = label === "CLS" ? (Math.round(value * 1000) / 1000).toString() : `${Math.round(value)} ms`;
+              console.log(`::notice::${label} worst of ${label === "CLS" ? "all runs" : "guest runs"} = ${pretty}`);
             }
           ' || true
 
