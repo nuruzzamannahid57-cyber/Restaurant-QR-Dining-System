@@ -187,8 +187,18 @@ Say these out loud before someone expects them:
 ## Deploying after that
 
 Push a `v*` tag, or run **Deploy (Cloudflare)** from the Actions tab. The workflow deploys
-both Workers and assumes the web tier is a Worker; on the hybrid path, run step 2 by hand and
-let Vercel deploy itself from the branch. The workflow does
+both Workers by default. On the hybrid path set two repository variables instead of editing
+it:
+
+| Variable                | Value    | Effect                                                  |
+| ----------------------- | -------- | ------------------------------------------------------- |
+| `CLOUDFLARE_API_PUBLIC` | `true`   | renders the API Worker with `workers_dev: true` (CF-14) |
+| `CLOUDFLARE_WEB_TIER`   | `vercel` | skips building and deploying the web Worker             |
+
+Leaving `CLOUDFLARE_API_PUBLIC` unset is not harmless on the hybrid path: a deploy would
+flip the API back to private and every `/api/*` call through Vercel would fail. The workflow
+asserts that the config still contains the line it flips, so a future edit to
+`wrangler.jsonc` fails loudly instead of silently deploying the wrong shape. The workflow does
 steps 0–3 and 5 with the digest it built, and is gated on the repository variable
 `CLOUDFLARE_DEPLOY_ENABLED=true` so a fork cannot deploy into someone else's account.
 
