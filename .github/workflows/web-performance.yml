@@ -106,56 +106,26 @@ jobs:
           npx --yes @lhci/cli@0.14.x assert --config=apps/web/lighthouserc.json > /tmp/lhci-assert.log 2>&1
           status=$?
           cat /tmp/lhci-assert.log
-          # One annotation per failed assertion, so the reason survives even when the raw
-          # step log is not retrievable (it often is not, and a red gate with no reason is
-          # just noise). GitHub keeps the first ten annotations, so they are bounded.
+          # One annotation per failed assertion, read from the results file: the step log
+          # is often not retrievable through the API, and a red gate with no reason is noise.
           node -e '
             const fs = require("node:fs");
-            const dir = ".lighthouseci";
-            if (!fs.existsSync(dir)) { console.log("::notice::no lighthouse report directory"); process.exit(0); }
-            const files = fs.readdirSync(dir).filter((name) => /^lhr-.*\.json$/.test(name));
-            const metrics = { "largest-contentful-paint": "LCP", "first-contentful-paint": "FCP", "total-blocking-time": "TBT", "speed-index": "SI", "cumulative-layout-shift": "CLS" };
-            const median = (values) => {
-              const sorted = [...values].sort((a, b) => a - b);
-              const middle = Math.floor(sorted.length / 2);
-              return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
-            };
-            const byUrl = {};
-            for (const file of files) {
-              const lhr = JSON.parse(fs.readFileSync(`${dir}/${file}`, "utf8"));
-              const url = lhr.finalUrl || lhr.finalDisplayedUrl || "unknown";
-              byUrl[url] = byUrl[url] || { runs: 0, values: {} };
-              byUrl[url].runs += 1;
-              for (const [id, label] of Object.entries(metrics)) {
-                const value = lhr.audits?.[id]?.numericValue;
-                if (typeof value !== "number") continue;
-                (byUrl[url].values[label] = byUrl[url].values[label] || []).push(value);
-              }
+            const path = ".lighthouseci/assertion-results.json";
+            if (!fs.existsSync(path)) process.exit(0);
+            const failed = JSON.parse(fs.readFileSync(path, "utf8")).filter((r) => !r.passed).slice(0, 8);
+            for (const r of failed) {
+              const actual = typeof r.actual === "number" ? ` — actual ${Math.round(r.actual * 100) / 100}` : "";
+              console.log(`::error::${r.auditId}: ${r.operator} ${r.expected}${actual}`);
             }
-            console.log(`::notice::lighthouse: ${files.length} run(s) over ${Object.keys(byUrl).length} URL(s); medians per URL, as asserted`);
-            for (const [url, data] of Object.entries(byUrl)) {
-              const parts = [];
-              for (const label of Object.values(metrics)) {
-                const values = data.values[label];
-                if (!values || values.length === 0) continue;
-                const med = median(values);
-                parts.push(`${label} ${label === "CLS" ? (Math.round(med * 1000) / 1000).toString() : `${Math.round(med)} ms`}`);
-              }
-              const short = url.replace(/^https?:\/\/[^/]+/, "");
-              console.log(`::notice::${short} (${data.runs} runs): ${parts.join(" · ")}`);
-            }
-          ' || true          ' || true
+          ' || true
           if [ $status -ne 0 ]; then
-            # The reason is usually at the *top* of this log (a schema error or a thrown
-            # exception), while the useful assertion lines are at the bottom. Annotate both.
-            head -8 /tmp/lhci-assert.log | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
-            tail -8 /tmp/lhci-assert.log | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
+            head -6 /tmp/lhci-assert.log | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
           fi
           exit $status
 
-      # Numbers, not just pass/fail: the worst value per metric across every run of the
-      # guest routes, read from the raw Lighthouse reports (assertion-results.json only
-      # carries `actual` for the assertions that failed, which is not a report).
+      # The numbers, not just the verdict: per-URL medians, which is what lhci asserts.
+      # Read from the raw lhr-*.json reports because assertion-results.json only carries a
+      # value for the assertions that failed.
       - name: lighthouse numbers
         if: always()
         run: |
@@ -163,29 +133,35 @@ jobs:
             const fs = require("node:fs");
             const dir = ".lighthouseci";
             if (!fs.existsSync(dir)) { console.log("::notice::no lighthouse report directory"); process.exit(0); }
-            const files = fs.readdirSync(dir).filter((name) => /^lhr-.*\.json$/.test(name));
-            const metrics = {
-              "largest-contentful-paint": "LCP",
-              "first-contentful-paint": "FCP",
-              "total-blocking-time": "TBT",
-              "speed-index": "SI",
-              "cumulative-layout-shift": "CLS",
+            const files = fs.readdirSync(dir).filter((n) => /^lhr-.*\.json$/.test(n));
+            const metrics = { "largest-contentful-paint": "LCP", "first-contentful-paint": "FCP", "total-blocking-time": "TBT", "speed-index": "SI", "cumulative-layout-shift": "CLS" };
+            const median = (values) => {
+              const sorted = [...values].sort((a, b) => a - b);
+              const mid = Math.floor(sorted.length / 2);
+              return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
             };
-            const worst = {};
-            const urls = new Set();
+            const byUrl = {};
             for (const file of files) {
-              const lhr = JSON.parse(fs.readFileSync(`${dir}/${file}`, "utf8"));
-              urls.add(lhr.finalUrl || lhr.finalDisplayedUrl || "unknown");
+              const lhr = JSON.parse(fs.readFileSync(dir + "/" + file, "utf8"));
+              const url = lhr.finalUrl || lhr.finalDisplayedUrl || "unknown";
+              byUrl[url] = byUrl[url] || { runs: 0, values: {} };
+              byUrl[url].runs += 1;
               for (const [id, label] of Object.entries(metrics)) {
-                const value = lhr.audits?.[id]?.numericValue;
+                const value = lhr.audits && lhr.audits[id] ? lhr.audits[id].numericValue : undefined;
                 if (typeof value !== "number") continue;
-                if (!(label in worst) || value > worst[label]) worst[label] = value;
+                (byUrl[url].values[label] = byUrl[url].values[label] || []).push(value);
               }
             }
-            console.log(`::notice::lighthouse ran ${files.length} time(s) over ${urls.size} URL(s)`);
-            for (const [label, value] of Object.entries(worst)) {
-              const pretty = label === "CLS" ? (Math.round(value * 1000) / 1000).toString() : `${Math.round(value)} ms`;
-              console.log(`::notice::${label} worst of ${label === "CLS" ? "all runs" : "guest runs"} = ${pretty}`);
+            console.log("::notice::lighthouse: " + files.length + " run(s) over " + Object.keys(byUrl).length + " URL(s), medians");
+            for (const [url, data] of Object.entries(byUrl)) {
+              const parts = [];
+              for (const label of Object.values(metrics)) {
+                const values = data.values[label];
+                if (!values || values.length === 0) continue;
+                const med = median(values);
+                parts.push(label + " " + (label === "CLS" ? (Math.round(med * 1000) / 1000) : Math.round(med) + " ms"));
+              }
+              console.log("::notice::" + url.replace(/^https?:\/\/[^/]+/, "") + " (" + data.runs + " runs): " + parts.join(" · "));
             }
           ' || true
 
