@@ -9,8 +9,13 @@ import { EDGE_ASSERTION_HEADER, verifyEdgeAssertion } from './edge-assertion';
  * `TrafficService` resolves the address from it under its own trusted-proxy rules (ADR
  * D-26), and that control must keep working. When an edge assertion is in play the header
  * is removed below instead, because then the only address that counts is the signed one.
+ *
+ * `x-vercel-forwarded-for` is stripped in every mode for the same reason as
+ * `cf-connecting-ip`: the Vercel deployment signs the address in `apps/web` before the
+ * request leaves that tier, so an unsigned copy arriving at the API is either a
+ * misconfiguration or a client trying to pick its own identity. Neither should survive.
  */
-const ALWAYS_UNTRUSTED = ['cf-connecting-ip', 'x-real-ip', 'forwarded'];
+const ALWAYS_UNTRUSTED = ['cf-connecting-ip', 'x-vercel-forwarded-for', 'x-real-ip', 'forwarded'];
 
 export interface EdgeTrustOptions {
   readonly mode: 'off' | 'optional' | 'required';

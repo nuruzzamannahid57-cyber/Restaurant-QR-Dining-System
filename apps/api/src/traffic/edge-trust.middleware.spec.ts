@@ -43,6 +43,7 @@ describe('edge trust middleware', () => {
       'x-qrdining-edge': signEdgeAssertion({ clientIp: '203.0.113.9', secret: SECRET }),
       'x-forwarded-for': '1.2.3.4',
       'cf-connecting-ip': '1.2.3.4',
+      'x-vercel-forwarded-for': '1.2.3.4',
       forwarded: 'for=1.2.3.4',
     });
     const proceed = next();
@@ -54,6 +55,7 @@ describe('edge trust middleware', () => {
     expect(proceed).toHaveBeenCalled();
     expect(request.headers['x-forwarded-for']).toBe('203.0.113.9');
     expect(request.headers['cf-connecting-ip']).toBeUndefined();
+    expect(request.headers['x-vercel-forwarded-for']).toBeUndefined();
     expect(request.headers['forwarded']).toBeUndefined();
     expect(request.headers['x-qrdining-edge']).toBeUndefined();
     expect((request as Request & { edgeClientIp?: string }).edgeClientIp).toBe('203.0.113.9');

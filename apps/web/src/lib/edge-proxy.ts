@@ -49,9 +49,11 @@ export async function buildApiRequest(
 
   // Never trust a client-supplied assertion — ours is the only one that is signed.
   headers.delete(EDGE_ASSERTION_HEADER);
-  // Cloudflare's own view of the peer is meaningless once the request is inside the
-  // platform (the peer is a Worker); the API uses the signed address instead.
+  // The platform's own view of the peer is meaningless once the request is inside the
+  // platform (the peer is a Worker); the API uses the signed address instead. Vercel's
+  // header is deleted for the same reason: it must never arrive at the API unsigned.
   headers.delete('cf-connecting-ip');
+  headers.delete('x-vercel-forwarded-for');
   headers.delete('x-real-ip');
 
   const assertion = await edgeAssertionForRequest(

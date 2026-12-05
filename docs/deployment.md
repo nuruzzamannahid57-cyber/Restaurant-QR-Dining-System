@@ -13,6 +13,9 @@ There are two production shapes, and this document covers both:
   Cloudflare's platform, with an HMAC edge assertion instead of a trusted proxy CIDR.
   That shape is specified in [cloudflare-architecture.md](cloudflare-architecture.md);
   §7 below is the edge configuration both shapes share.
+- **Vercel for the web tier, a container host for the API** — the Next.js app on
+  Vercel, `/api/*` as an external rewrite, the same HMAC assertion. That shape is
+  [vercel-architecture.md](vercel-architecture.md).
 
 Related: [security.md](security.md) (controls and threat model),
 [oncall.md](oncall.md) (what to do when an alert fires),

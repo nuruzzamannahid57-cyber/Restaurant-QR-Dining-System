@@ -1,0 +1,256 @@
+# Vercel architecture
+
+How this system runs when the web tier runs on Vercel: what Vercel can host, what it
+cannot, what the API has to be told so it still knows who a client is, and what has
+actually been verified in this checkout.
+
+Vercel is a web-tier host, not a host for this system. That is the whole of this
+document: the Next.js app deploys unchanged, and the NestJS API needs a container
+somewhere else. Both halves are described below, and
+[`deployment.md`](deployment.md) stays the authority for the API itself.
+
+Related: [`cloudflare-architecture.md`](cloudflare-architecture.md) (the other edge
+deployment), [`deployment.md`](deployment.md) §7 (edge configuration),
+[`launch-blockers.md`](launch-blockers.md), [`security.md`](security.md).
+
+---
+
+## 1. The shape
+
+```
+                              ┌───────────────────────────────────────┐
+   guest phone ──HTTPS──▶     │ Vercel                                │
+   staff tablet               │  ├ TLS, CDN, next/image optimiser     │
+                              │  └ Next.js 15 (apps/web)              │
+                              │      middleware.ts: nonce CSP,        │
+                              │      signs the client address         │
+                              └───────────────┬───────────────────────┘
+                                              │ /api/*  (external rewrite)
+                                              │ x-qrdining-edge: HMAC
+                              ┌───────────────▼───────────────────────┐
+                              │ Container host (Railway / Fly / VPS)  │
+                              │  NestJS + Socket.IO      :3000        │
+                              │  clamd  127.0.0.1:3310 (sidecar)      │
+                              │  uploads on a persistent volume       │
+                              │  in-process timers (see §2)           │
+                              └───────────────┬───────────────────────┘
+                                              │ TLS
+                                              ▼
+                                    ┌──────────────────┐
+                                    │ Postgres         │
+                                    │ (Supabase / RDS) │
+                                    └──────────────────┘
+```
+
+One origin for the browser. `/api/*` is a rewrite, not a redirect and not a second
+domain: the refresh cookie stays first-party, `__Host-` prefixes keep working, and the
+CSP's `connect-src 'self'` stays true.
+
+## 2. Why the API cannot also live on Vercel
+
+Each of these is a hard requirement of code that already exists, not a preference:
+
+| The API does this                                                                                                                              | Vercel Functions cannot                    |
+| ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| Scans every upload with clamd over TCP (`CLAMAV_HOST`, `UPLOAD_SCANNER=clamav`, refused at boot otherwise)                                     | run a sidecar process next to the function |
+| Stores uploads under `UPLOAD_DIR` and serves `/media/:id` from that directory                                                                  | give two instances the same writable disk  |
+| Runs `setInterval` work: e-bill dispatch, maintenance sweep, reconciliation (`billing/ebill.dispatcher.ts`, `maintenance/`, `reconciliation/`) | keep a process alive between requests      |
+| Serves Socket.IO at `/rt` for game rooms (`realtime/`)                                                                                         | accept a WebSocket upgrade into a function |
+
+A Vercel deployment that "worked" by disabling the scanner, writing to `/tmp`, and
+dropping the socket would not be this product. So the split is not a compromise to
+document away — it is the deployment.
+
+## 3. A request, end to end
+
+1. The browser fetches `https://<web-domain>/t/<token>/menu`. Vercel serves the Next.js
+   app; `middleware.ts` mints the CSP nonce and, because `EDGE_ASSERTION_SECRET` is set,
+   signs the client address into `x-qrdining-edge`.
+2. The page's client code calls `/api/...` on the same origin. `next.config.ts` rewrites
+   it to `${API_ORIGIN}/...`; the signed header travels with it.
+3. The API verifies the HMAC (`apps/api/src/traffic/edge-assertion.ts`), replaces
+   `x-forwarded-for` with the signed address, and classifies the request as venue or
+   off-site exactly as it does behind Caddy or a Cloudflare Worker.
+4. Anything without a valid assertion is refused with `UNTRUSTED_EDGE` when
+   `EDGE_TRUST_MODE=required`.
+
+`API_ORIGIN` never reaches the browser: it is a server-side rewrite target, so the API
+host is not something a guest can discover from the page source, and the API itself does
+not need a public, guessable hostname — only one Vercel's proxy can reach.
+
+## 4. The trust boundary: which header holds the address
+
+`apps/web/src/lib/edge-assertion.ts` reads exactly one header, chosen by
+`EDGE_CLIENT_IP_SOURCE`:
+
+| `EDGE_CLIENT_IP_SOURCE` | Header read              | Who overwrites it |
+| ----------------------- | ------------------------ | ----------------- |
+| `cloudflare` (default)  | `cf-connecting-ip`       | Cloudflare        |
+| `vercel`                | `x-vercel-forwarded-for` | Vercel            |
+
+The setting exists so a client cannot choose its own identity. "Use whichever header is
+present" would let a request to Vercel carry a forged `cf-connecting-ip`, be signed under
+it, and walk past the per-address rate limits and the admin IP allowlist. Vercel
+documents `x-forwarded-for` as overwritten and `x-vercel-forwarded-for` as the copy a
+fronting proxy cannot touch; that is why the second one is used.
+
+An unrecognised value falls back to `cloudflare`, which on Vercel reads a header Vercel
+never sets: no assertion, and a `required` API answers 403. The failure is a refused
+request, not a believed address.
+
+The API strips `x-vercel-forwarded-for` in every mode, alongside `cf-connecting-ip` and
+`x-real-ip`, so an unsigned copy can never influence it.
+
+## 5. Decisions
+
+### VD-1 — Vercel hosts the web tier only
+
+Recorded in §2. The API runs on any container host that takes a Dockerfile (the
+repository's root `Dockerfile` builds it) with a persistent volume for uploads and a
+clamd sidecar. The compose stack in `docker-compose.prod.yml` already does all of this
+on one VPS; [`infra/cloudflare/api`](../infra/cloudflare/api) does it for Cloudflare
+Containers.
+
+### VD-2 — `/api/*` stays a same-origin rewrite
+
+No `NEXT_PUBLIC_API_BASE` pointing at another host, no CORS relaxation. The alternative
+(API on `api.example.com`, called directly) would force `SameSite=None` cookies, an
+`__Host-` prefix that no longer means anything, a CSP `connect-src` exception, and a
+public API hostname. The rewrite costs one hop and keeps every one of those controls
+intact.
+
+Vercel's external rewrites have a response-duration limit and do not carry WebSocket
+upgrades, so the browser-facing product must keep using its polling hooks
+(`apps/web/src/lib/hooks.ts`). The web client does not open a socket today; this
+constraint is what would stop it starting to.
+
+### VD-3 — the client address is signed from the platform header, by configuration
+
+§4. One environment variable, fail-closed default. No detection heuristics.
+
+### VD-4 — builds run from the repository root
+
+`apps/web/vercel.json` sets:
+
+```
+installCommand: cd ../.. && npm ci --ignore-scripts
+buildCommand:  cd ../.. && npm run build -w @qrdining/shared && npm run build -w @qrdining/web
+```
+
+The project's Root Directory is `apps/web`, but the workspace lives at the repository
+root and `@qrdining/shared` has to be compiled before Next can import it. `--ignore-scripts`
+matches every other build in this repository: no dependency's install hook runs.
+
+### VD-5 — previews are not production
+
+Every preview URL is a new hostname, so `CORS_ORIGINS`, `PAYMENT_RETURN_BASE_URL` and the
+`__Host-` cookie story must be configured for the production domain. A preview is for
+looking at the build, not for taking an order.
+
+## 6. Environment variables
+
+On the **web** project (Vercel → Project → Settings → Environment Variables):
+
+| Variable                | Type      | Value                                                       | Needed by                       |
+| ----------------------- | --------- | ----------------------------------------------------------- | ------------------------------- |
+| `API_ORIGIN`            | plain     | `https://api.<your-domain>` — the API's public HTTPS origin | the rewrite, at build time      |
+| `EDGE_CLIENT_IP_SOURCE` | plain     | `vercel`                                                    | the middleware, at request time |
+| `EDGE_ASSERTION_SECRET` | encrypted | the same value the API has                                  | the middleware, at request time |
+
+`EDGE_ASSERTION_SECRET` must be at least 32 characters, and the API refuses to start if
+it equals `JWT_SECRET` or `MFA_ENCRYPTION_KEY`
+(`apps/api/src/config/env.schema.ts`). Use `encrypted`, not `sensitive`: sensitive
+variables are not readable while building, and this one must be readable at request
+time.
+
+On the **API** host, the production refusals in `env.schema.ts` are the checklist:
+`COOKIE_SECURE=true`, `LOG_LEVEL=info` or higher, `MAIL_TRANSPORT=smtp`,
+`UPLOAD_SCANNER=clamav`, `CLAMAV_HOST`, https `CORS_ORIGINS` and
+`PAYMENT_RETURN_BASE_URL`, plus:
+
+| Variable                  | Value                                                                 |
+| ------------------------- | --------------------------------------------------------------------- |
+| `EDGE_TRUST_MODE`         | `required` — the API has no other caller                              |
+| `EDGE_ASSERTION_SECRET`   | identical to the web project's                                        |
+| `TRUSTED_PROXY_CIDRS`     | the container platform's private CIDR (or `172.28.0.0/24` on compose) |
+| `CORS_ORIGINS`            | `https://<web-domain>`                                                |
+| `PAYMENT_RETURN_BASE_URL` | `https://<web-domain>`                                                |
+| `DATABASE_URL`            | session-mode pooler URL, `sslmode=require`                            |
+
+`TRUSTED_PROXY_CIDRS` stays required because it is the compose path's control; with
+`EDGE_TRUST_MODE=required` the signed address wins over it, so it only has to be the
+network the platform's own proxy sits on.
+
+## 7. Deploying
+
+1. **Import the repository** into Vercel (team `cyberking`), Root Directory `apps/web`,
+   framework preset Next.js. `apps/web/vercel.json` supplies the install and build
+   commands; do not override them in the dashboard.
+2. **Set the three web variables** from §6. `API_ORIGIN` is baked into the rewrite at
+   build time, so changing it needs a redeploy.
+3. **Deploy the API first**, and confirm `GET https://api.<domain>/health/ready` answers
+   without an assertion header. It will answer 403 if `EDGE_TRUST_MODE=required` — that
+   is the correct answer to a request that did not come through Vercel.
+4. **Deploy the web project**, then check in this order:
+   ```
+   curl -sS https://<web-domain>/healthz                       # {"status":"ok",...}
+   curl -sSI https://<web-domain>/t/<some-token> | grep -i content-security-policy
+   curl -sS -o /dev/null -w '%{http_code}\n' https://<web-domain>/api/health/ready
+   ```
+   The third should be 200 _through Vercel_ and impossible to reach directly on the API
+   host without the signed header.
+5. **Point the domain** at the web project only. The API host keeps its platform
+   hostname; nothing in the browser is told it.
+
+## 8. Verified, unverified, and what to watch
+
+Verified in this checkout (2026-12-05):
+
+- `next build` of `apps/web` succeeds against a workspace build of `@qrdining/shared`,
+  with `API_ORIGIN` pointing at a non-existent host: every route is dynamic (`ƒ`), so a
+  build never depends on a live API. 23 routes + middleware, 34.8 kB middleware.
+- `npx vitest run` for the touched modules: 19 tests in `edge-assertion` and
+  `edge-proxy`, including the new Vercel-path cases; `npx jest` for
+  `edge-trust.middleware.spec.ts`: 5 tests.
+- The Vercel project is linked to this repository and a preview deployment of this
+  branch built from `apps/web/vercel.json`. See §9 for what the preview does and does
+  not prove.
+
+Not verified here:
+
+- **That Vercel forwards a middleware-set request header to an external rewrite.** The
+  header is set on the request before routing, and Next documents request-header
+  propagation, but the only proof is a live `GET /api/...` returning 200 while the API
+  host refuses the same request without the header. Check this before go-live; if it
+  fails, the fix is to proxy `/api` in the middleware (`apps/web/src/lib/edge-proxy.ts`
+  already does exactly that on the Cloudflare path) rather than to weaken
+  `EDGE_TRUST_MODE`.
+- Response-duration ceiling of external rewrites: a slow report request could hit it.
+  The API's own timeouts are lower, so this should not surface, but it is unmeasured.
+- `next/image` optimisation of `/media/:id` through the rewrite under real traffic.
+- Anything about the API host: no deployment exists yet.
+
+## 9. What the preview deployment proves
+
+A preview built from this branch shows the app rendering, the nonce CSP being served,
+static assets and fonts resolving, and `/healthz` answering. It is **not** a working
+restaurant: with no `API_ORIGIN` set, `/api/*` rewrites to `127.0.0.1:3001` and every
+data-backed page fails. Set `API_ORIGIN` and redeploy once an API host exists.
+
+## 10. Cost
+
+Vercel Hobby is free and explicitly non-commercial; a restaurant using it to take orders
+is commercial use and needs Pro (per-user pricing). The API host is the smaller line
+item — a $5 container with a volume and a clamd sidecar next to it, or the VPS in
+`docker-compose.prod.yml` that also holds Postgres and backups.
+
+## 11. Where the code is
+
+| Path                                            | What it is                                                                 |
+| ----------------------------------------------- | -------------------------------------------------------------------------- |
+| `apps/web/vercel.json`                          | root directory, install and build commands                                 |
+| `apps/web/src/lib/edge-assertion.ts`            | signs the platform's client address (`EDGE_CLIENT_IP_SOURCE`)              |
+| `apps/web/src/lib/edge-proxy.ts`                | the Cloudflare path's `/api` proxy — the fallback if rewrites drop headers |
+| `apps/api/src/traffic/edge-trust.middleware.ts` | verifies the assertion, strips unsigned forwarding headers                 |
+| `Dockerfile`                                    | the API image any container host can run                                   |
+| `infra/cloudflare/api/`                         | the same image wrapped for Cloudflare Containers                           |
