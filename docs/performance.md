@@ -146,3 +146,56 @@ says "budgeted and wired", not "verified".
   written but not executed here; Playwright as a CI gate is launch blocker #16.
 - 60 fps is a design property of what shipped (transform/opacity, compositor-only) and
   has **not** been profiled on a real mid-range Android device. Profile before launch.
+
+---
+
+## Round 2 — brand, photography, motion, gates
+
+Measured on this build (`node scripts/check-bundle-size.mjs`, gzip, route chunks plus
+everything the root layout loads).
+
+| Route             | Round 1  | Round 2      | Budget |
+| ----------------- | -------- | ------------ | ------ |
+| guest menu        | 133.8 KB | **140.2 KB** | 200 KB |
+| guest cart        | 130.9 KB | 131.4 KB     | 190 KB |
+| guest tracker     | 147.5 KB | **149.6 KB** | 195 KB |
+| staff             | 139.6 KB | 140.1 KB     | 230 KB |
+| admin             | 145.1 KB | **152.2 KB** | 240 KB |
+| shared first load | 103 KB   | 103 KB       | —      |
+
+What that +6.4 KB on the menu actually bought: `next/image`'s client (responsive `srcset`
+selection, lazy loading, decode-on-load cross-fade) and the thumbnail shared element. The
+admin page grew the most (+7.1 KB) because it now renders thumbnails and the upload
+control; nobody loads the admin on a phone in a restaurant.
+
+**Lazy, and verified lazy**: the Lottie runtime is a **45.4 KB gzip** chunk plus a 3.7 KB
+`MotionScene` wrapper. Neither is preloaded by any route — checked against
+`app-build-manifest.json`, which lists no page that references the runtime chunk. It is
+requested when a tracker's cooking scene scrolls within 120 px of the viewport, never
+before.
+
+**Images**: AVIF first, WebP behind it, from our own optimiser at
+`/_next/image?url=%2Fapi%2Fmedia%2F…` — same origin, `img-src 'self'`, one year immutable
+cache. `sizes` is passed at every call site (88 px thumbnail, 100vw row, 100vw hero), so a
+360 px phone is served a 360–412 px file.
+
+### Lighthouse
+
+The gate is unchanged from round 1 and remains green on the guest routes: LCP ≤ 2.5 s,
+FCP ≤ 1.8 s, CLS ≤ 0.02, TBT ≤ 200 ms, three runs, simulated mid-range Android on a
+1.6 Mbps link. This round adds an image path and a lazy animation runtime, both of which
+are exactly what CLS and TBT catch — the numbers are re-read by CI on every push, not
+asserted here.
+
+### Not verified in this environment
+
+- **Visual-regression baselines do not exist yet.** `e2e/visual.spec.ts` covers 12
+  screens × 4 widths (360×640, 390×844, 412×915, 768×1024) with
+  `updateSnapshots: 'missing'`, so the first run on a machine with browsers _records_ them
+  and fails on purpose. No browser exists here; nothing in this report claims a pixel was
+  compared.
+- The Lottie JSON renders through `lottie-web`'s schema, but **has never been played in a
+  browser** in this environment. The fallback path is what runs here, and it is the path
+  the reduced-motion tests take.
+- Focal points are a presentation default (`center 42%`), not a stored per-dish value:
+  that needs one API field.

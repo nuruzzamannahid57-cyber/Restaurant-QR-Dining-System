@@ -112,6 +112,10 @@ jobs:
       # script — skipped above, on purpose, for every other dependency. Rebuilding
       # that one package is narrower than running arbitrary install scripts.
       - run: npm rebuild esbuild
+      # A caret on a font package changes the bytes a guest downloads without a commit,
+      # a review or a Lighthouse run. Exact versions, enforced.
+      - name: Dependencies are pinned (no ^ or ~)
+        run: node scripts/check-pinned-deps.mjs
       - name: Typecheck
         run: npm run typecheck -w @qrdining/web
       - name: Unit and component tests

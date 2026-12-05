@@ -12,14 +12,18 @@
     "lint": "eslint src --ext .ts,.tsx",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:visual": "playwright test e2e/visual.spec.ts",
+    "test:visual:update": "playwright test e2e/visual.spec.ts --update-snapshots",
+    "check:pinned": "node ../../scripts/check-pinned-deps.mjs"
   },
   "dependencies": {
-    "@fontsource-variable/baloo-da-2": "^5.3.0",
-    "@fontsource-variable/fraunces": "^5.3.0",
-    "@fontsource-variable/public-sans": "^5.3.0",
-    "@fontsource/hind-siliguri": "^5.3.0",
+    "@fontsource-variable/baloo-da-2": "5.3.0",
+    "@fontsource-variable/fraunces": "5.3.0",
+    "@fontsource-variable/public-sans": "5.3.0",
+    "@fontsource/hind-siliguri": "5.3.0",
     "@qrdining/shared": "0.1.0",
+    "lottie-web": "5.13.0",
     "next": "15.5.29",
     "react": "19.2.0",
     "react-dom": "19.2.0"

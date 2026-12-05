@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Order } from '@/lib/types';
 import { useI18n } from '@/lib/i18n';
 import { Icon } from './icons';
+import { MotionScene } from './motion-scene';
 
 /**
  * The cooking scene.
@@ -26,8 +27,10 @@ const STAGE_FOR_STATUS: Record<Order['status'], number> = {
 };
 
 export function CookingScene({ status }: { status: Order['status'] }): ReactNode {
+  const { t } = useI18n();
   const stage = STAGE_FOR_STATUS[status] ?? 0;
   const served = status === 'READY' || status === 'SERVED';
+  const cooking = status === 'COOKING';
 
   return (
     <div className="scene" data-stage={stage} aria-hidden="true">
@@ -42,7 +45,18 @@ export function CookingScene({ status }: { status: Order['status'] }): ReactNode
         <PanGlyph />
       </div>
       <div className="scene__layer" data-active={stage === 1}>
-        <PanGlyph steam />
+        {/* While the pan is on the fire, the animated scene plays; if the runtime or the
+            JSON cannot load, the same pan is drawn by hand underneath. */}
+        {cooking ? (
+          <MotionScene
+            src="/motion/cooking.json"
+            label={t('orders.status.COOKING')}
+            fallback={<PanGlyph steam />}
+            className="scene__motion"
+          />
+        ) : (
+          <PanGlyph steam />
+        )}
       </div>
       <div
         className="scene__layer"
@@ -272,6 +286,14 @@ export function HoldButton({
       }}
     >
       <span className="hold__fill" aria-hidden="true" />
+      {state === 'sent' && (
+        <MotionScene
+          src="/motion/waiter-call.json"
+          label={waitingLabel}
+          fallback={null}
+          className="hold__motion"
+        />
+      )}
       <span className="hold__label">
         <Icon name={state === 'sent' ? 'check' : 'bell'} />
         {labelText}

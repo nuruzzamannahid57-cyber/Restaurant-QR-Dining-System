@@ -3,6 +3,8 @@
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 import { Icon, type IconName } from '@/components/icons';
+import { DishMedia } from '@/components/dish-media';
+import { MotionScene } from '@/components/motion-scene';
 import { HoldButton } from '@/components/tracker';
 import { I18nProvider } from '@/lib/i18n';
 import { haptic } from '@/lib/motion';
@@ -210,6 +212,57 @@ export function Gallery(): ReactNode {
               <span className="small muted">{name}</span>
             </span>
           ))}
+        </div>
+
+        <div className="rule">
+          <h2 className="rule__label" style={{ margin: 0 }}>
+            Photography
+          </h2>
+        </div>
+        <div className="grid grid--two">
+          <div>
+            <p className="label">No photo (placeholder)</p>
+            <DishMedia src={null} alt="Kacchi biryani" initial="K" sizes="240px" />
+          </div>
+          <div>
+            <p className="label">Focal: top</p>
+            <DishMedia
+              src="/api/media/00000000-0000-4000-8000-000000000000"
+              alt="Borhani"
+              focal="top"
+              initial="B"
+              sizes="240px"
+            />
+          </div>
+        </div>
+
+        <div className="rule">
+          <h2 className="rule__label" style={{ margin: 0 }}>
+            Animated scene (falls back to the drawing)
+          </h2>
+        </div>
+        <div className="scene" style={{ maxWidth: 320 }}>
+          <MotionScene
+            src="/motion/cooking.json"
+            label="Cooking"
+            fallback={<p className="small muted">Static fallback: the pan, drawn by hand.</p>}
+          />
+        </div>
+
+        <div className="rule">
+          <h2 className="rule__label" style={{ margin: 0 }}>
+            Win / lose
+          </h2>
+        </div>
+        <div className="grid grid--two">
+          <div className="result result--won">
+            <span className="result__word">You won</span>
+            <span className="result__rule" aria-hidden="true" />
+          </div>
+          <div className="result result--lost">
+            <span className="result__word">Next time</span>
+            <span className="result__rule" aria-hidden="true" />
+          </div>
         </div>
 
         <div className="rule">

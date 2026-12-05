@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
+import { brand } from '@/lib/brand';
 
 export type Locale = 'en' | 'bn';
 
@@ -14,7 +15,7 @@ export type Locale = 'en' | 'bn';
  * stays visible in CI instead of in the dining room.
  */
 export const dictionary = {
-  'app.name': { en: 'Bhojondine', bn: 'ভোজনডাইন' },
+  'app.name': { en: brand.name, bn: brand.nameBn },
   'app.tagline': {
     en: 'Scan, order, eat. No app, no queue.',
     bn: 'স্ক্যান করুন, অর্ডার করুন, খান। অ্যাপ নেই, লাইন নেই।',
@@ -125,6 +126,8 @@ export const dictionary = {
   'cashier.booked': { en: 'Booked', bn: 'বুকড' },
   'cashier.confirmCash': { en: 'Confirm cash', bn: 'নগদ নিশ্চিত করুন' },
   'admin.title': { en: 'Admin', bn: 'অ্যাডমিন' },
+  'menu.photo': { en: 'Photo', bn: 'ছবি' },
+  'admin.photo': { en: 'Upload', bn: 'ছবি দিন' },
   'admin.menu': { en: 'Menu', bn: 'মেনু' },
   'admin.analytics': { en: 'Analytics', bn: 'বিশ্লেষণ' },
   'admin.users': { en: 'Users', bn: 'ব্যবহারকারী' },

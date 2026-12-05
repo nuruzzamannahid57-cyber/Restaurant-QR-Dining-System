@@ -21,6 +21,19 @@ to this restaurant, not to a platform.
 
 **Warm · Precise · Alive.**
 
+## Branding is a file, not a search-and-replace
+
+Every brand value lives in **`apps/web/src/lib/brand.ts`** and is applied to the document
+by the root layout as CSS custom properties, so a change there changes the product:
+name, Bangla name, cuisine line, story, tone words, wordmark (a self-hosted file or the
+name set in type), the full palette and its dark counterpart. `globals.css` keeps the
+same values as defaults for any page rendered outside the layout, and a unit test
+asserts the palette's contrast ratios rather than trusting the comment above them.
+
+To take delivery of a real brand you edit one file: `brand.ts`. If the owner supplies a
+logo, drop it in `public/brand/` and set `brand.logo.src` — `Wordmark` switches from type
+to file with no other edit.
+
 ## Brand input (owner-editable)
 
 | Field           | Value used here                                                                                                                               | Where to change it                                             |
@@ -121,3 +134,24 @@ doc, reviewed in the gallery).
 | centred everything           | asymmetric margins; type set left, numbers set right                   |
 | drop-shadow soup             | one shadow token, used on sheets only                                  |
 | lorem copy                   | every string written in both languages, with the restaurant's voice    |
+
+## Photography
+
+One component, `DishMedia`, is the only place a dish image is rendered, and it encodes
+the rules:
+
+- **Responsive AVIF/WebP** through Next's own optimiser (same origin, `img-src 'self'`);
+  `sizes` is always passed, so a 390 px phone fetches a 390 px file rather than a 1280 px
+  one. Uploads are already normalised to WebP by the API's scan/re-encode pipeline.
+- **Blur-up**: the placeholder is the same colour field as the no-photo state, and the
+  photograph cross-fades over it on decode. Both occupy one `aspect-ratio` box, so there
+  is no layout shift (CLS stays at 0 for this element by construction).
+- **Focal-point crops** via `object-position` (`center | top | bottom | left | right`),
+  applied per usage; a stored per-dish focal point needs one API field and is called out
+  in the report rather than faked.
+- **Failure is a state**: a 404, a network error or a blocked URL falls back to the
+  placeholder — the menu still reads.
+
+Photographs enter through the platform's only upload path (`POST /admin/uploads`:
+step-up auth, rate limit, size/type checks, live ClamAV scan, re-encode), and the item is
+patched to point at the stored file only after the scanner returns CLEAN.
