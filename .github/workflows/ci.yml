@@ -310,7 +310,9 @@ jobs:
           ./deploy/backup/restore-drill.sh > /tmp/drill.log 2>&1
           status=$?
           if [ $status -ne 0 ]; then
-            tail -30 /tmp/drill.log | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
+            # GitHub keeps the first ten annotations of a step, and the interesting
+            # lines are the last ones — so only the tail is emitted.
+            tail -10 /tmp/drill.log | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
           fi
           exit $status
       - name: Assert the backup metric was written
