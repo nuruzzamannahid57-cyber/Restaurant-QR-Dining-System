@@ -165,18 +165,26 @@ export function GameRoom({
           <p className="badge">{yourTurn ? t('games.yourTurn') : t('games.theirTurn')}</p>
         )}
         {room.status === 'FINISHED' && (
-          <p
-            className={
-              room.winnerTableId &&
+          /* A win is a moment, not a badge: the word takes the display face at full
+             size and a rule sweeps under it once. Losing is quieter — the same words,
+             a settle instead of a sweep — because a guest who lost did not ask for a
+             performance. Both are announced (`role="status"`), and both become still
+             text under reduced motion. */
+          <div
+            className={`result ${
               room.players.find((p) => p.isYou && p.tableId === room.winnerTableId)
-                ? 'badge badge--ok'
-                : 'badge badge--warn'
-            }
+                ? 'result--won'
+                : 'result--lost'
+            }`}
+            role="status"
           >
-            {room.players.find((p) => p.isYou && p.tableId === room.winnerTableId)
-              ? t('games.won')
-              : t('games.lost')}
-          </p>
+            <span className="result__word">
+              {room.players.find((p) => p.isYou && p.tableId === room.winnerTableId)
+                ? t('games.won')
+                : t('games.lost')}
+            </span>
+            <span className="result__rule" aria-hidden="true" />
+          </div>
         )}
 
         {board && (

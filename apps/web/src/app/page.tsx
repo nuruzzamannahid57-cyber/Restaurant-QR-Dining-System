@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { Wordmark } from '@/components/wordmark';
 import type { ReactNode } from 'react';
 
 /**
@@ -13,7 +14,7 @@ export default function LandingPage(): ReactNode {
   return (
     <main className="shell" id="main" style={{ maxWidth: '28rem' }}>
       <header className="topbar">
-        <span className="topbar__brand">Bhojondine</span>
+        <Wordmark size="md" />
       </header>
       <section className="card">
         <h1>Scan. Order. Eat.</h1>

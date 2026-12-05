@@ -19,12 +19,51 @@ export default defineConfig({
   workers: 1,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? [['github'], ['html', { open: 'never' }]] : [['list']],
+  /*
+   * Visual regression runs at the four widths the product is designed against plus a
+   * tablet: 360 (the smallest Android still in use), 390 (iPhone 14/15), 412 (Pixel 7),
+   * 768 (iPad mini portrait). Each is a separate project so a failure names the width
+   * that broke, and the snapshot directory carries it too.
+   *
+   * `updateSnapshots: 'missing'` is deliberate: a first run records the baselines and
+   * fails loudly, so nobody can merge an unintentionally regenerated suite. A real
+   * change is accepted with `npm run test:visual -- --update-snapshots`, which shows up
+   * as image diffs in the review.
+   */
+  projects: [
+    {
+      name: 'chromium',
+      use: { ...devices['Pixel 7'] },
+      testIgnore: /visual\.spec\.ts/,
+    },
+    ...[
+      { name: 'visual-360x640', width: 360, height: 640 },
+      { name: 'visual-390x844', width: 390, height: 844 },
+      { name: 'visual-412x915', width: 412, height: 915 },
+      { name: 'visual-tablet', width: 768, height: 1024 },
+    ].map(({ name, width, height }) => ({
+      name,
+      testMatch: /visual\.spec\.ts/,
+      use: {
+        viewport: { width, height },
+        deviceScaleFactor: 2,
+        isMobile: width < 768,
+        hasTouch: width < 768,
+        reducedMotion: 'reduce' as const,
+      },
+    })),
+  ],
+  // Baselines are per-project, so a change in one width never rewrites another's.
+  snapshotPathTemplate: '{testDir}/__screenshots__/{projectName}/{testFilePath}/{arg}{ext}',
+  updateSnapshots: 'missing',
   use: {
     baseURL: process.env.WEB_BASE_URL ?? 'http://127.0.0.1:3000',
     trace: 'retain-on-failure',
     video: 'off',
     screenshot: 'only-on-failure',
     ...devices['Pixel 7'],
+    // Deterministic pixels: no caret, no hover state, animations settled.
+    actionTimeout: 15_000,
   },
   webServer: process.env.WEB_BASE_URL
     ? undefined

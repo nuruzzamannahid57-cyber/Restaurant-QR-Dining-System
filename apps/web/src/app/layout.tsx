@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import type { ReactNode } from 'react';
 import { I18nProvider, type Locale } from '@/lib/i18n';
 import { MotionProvider } from '@/components/motion-provider';
+import { brand, brandCssVariables } from '@/lib/brand';
 
 /*
  * Self-hosted type. Four families, all woff2, shipped from our own origin as part of
@@ -29,13 +30,13 @@ import './globals.css';
  * per-request CSP nonce from being frozen into a cached document.
  */
 export const metadata: Metadata = {
-  title: 'Bhojondine — QR dining',
-  description: 'Scan the QR at your table to see the menu, order, and pay.',
-  applicationName: 'Bhojondine',
+  title: `${brand.name} — QR dining`,
+  description: `Scan the QR at your table to see the menu, order, and pay at ${brand.name}.`,
+  applicationName: brand.name,
   referrer: 'no-referrer',
   robots: { index: false, follow: false },
   manifest: '/manifest.webmanifest',
-  appleWebApp: { capable: true, statusBarStyle: 'default', title: 'Bhojondine' },
+  appleWebApp: { capable: true, statusBarStyle: 'default', title: brand.name },
   icons: { icon: '/icons/icon.svg', apple: '/icons/icon.svg' },
   formatDetection: { telephone: false, email: false, address: false },
 };
@@ -57,7 +58,8 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
   const locale: Locale = cookieStore.get('locale')?.value === 'bn' ? 'bn' : 'en';
 
   return (
-    <html lang={locale}>
+    // The brand palette is applied here, from the one file that defines it.
+    <html lang={locale} style={brandCssVariables()}>
       <body>
         <a className="skip-link" href="#main">
           {locale === 'bn' ? 'মূল অংশে যান' : 'Skip to content'}

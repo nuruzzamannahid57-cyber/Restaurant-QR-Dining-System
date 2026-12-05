@@ -14,6 +14,19 @@ const apiOrigin = process.env.API_ORIGIN ?? 'http://127.0.0.1:3001';
 
 const config: NextConfig = {
   reactStrictMode: true,
+  /*
+   * Dish photography is served by our own API (`/media/:id`, already re-encoded and
+   * scanned) and optimised by Next's own image pipeline — same origin, same process,
+   * no third-party image host. AVIF first with WebP behind it: both are produced from
+   * the uploaded WebP, cached for a year, and served with an immutable hash in the URL.
+   */
+  images: {
+    formats: ['image/avif', 'image/webp'],
+    deviceSizes: [360, 390, 412, 640, 768, 1024, 1280],
+    imageSizes: [64, 96, 128, 256, 384],
+    minimumCacheTTL: 31_536_000,
+    dangerouslyAllowSVG: false,
+  },
   poweredByHeader: false,
   output: 'standalone',
   // Dev-server asset checks: the sandbox preview is served from a generated host,

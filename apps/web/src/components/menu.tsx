@@ -6,6 +6,8 @@ import type { NewCartLine } from '@/lib/cart';
 import { useI18n } from '@/lib/i18n';
 import { formatMoney, toPaisa, fromPaisa } from '@/lib/money';
 import type { MenuCategory, MenuItem } from '@/lib/types';
+import { DishMedia } from './dish-media';
+import { MEDIA_SIZES } from '@/lib/media';
 import { Icon } from './icons';
 import {
   DURATION,
@@ -49,6 +51,7 @@ export function MenuBrowser({
   const [categoryId, setCategoryId] = useState<string | 'all'>('all');
   const [selected, setSelected] = useState<MenuItem | null>(null);
   const cartRef = useRef<HTMLSpanElement | null>(null);
+  const thumbs = useRef<Record<string, HTMLDivElement | null>>({});
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -69,8 +72,33 @@ export function MenuBrowser({
       .filter((category) => category.items.length > 0);
   }, [categories, categoryId, query]);
 
-  const openDish = useCallback((item: MenuItem) => {
-    withViewTransition(() => setSelected(item));
+  /**
+   * Open the dish sheet with a shared-element transition.
+   *
+   * The thumbnail takes the `dish-hero` name for exactly one frame, then hands it to
+   * the sheet's hero image inside the View Transition update — that hand-over is what
+   * turns "a sheet appears" into "this photograph grows into place". Where View
+   * Transitions are unavailable, or the guest prefers reduced motion, the sheet simply
+   * opens: no fallback animation pretends otherwise.
+   */
+  const openDish = useCallback((item: MenuItem, thumb: HTMLElement | null) => {
+    const canTransition =
+      typeof document !== 'undefined' &&
+      typeof (document as { startViewTransition?: unknown }).startViewTransition === 'function' &&
+      !prefersReducedMotion();
+    // Without View Transitions there is nothing to hand the name to, so the sheet opens
+    // in the same tick — a deferred open would feel like a dropped tap.
+    if (!thumb || !canTransition) {
+      withViewTransition(() => setSelected(item));
+      return;
+    }
+    thumb.style.viewTransitionName = 'dish-hero';
+    requestAnimationFrame(() => {
+      withViewTransition(() => {
+        thumb.style.viewTransitionName = '';
+        setSelected(item);
+      });
+    });
   }, []);
 
   /** The cause→effect moment: what you tapped travels to the cart it lands in. */
@@ -158,43 +186,60 @@ export function MenuBrowser({
               {pick(category.nameEn, category.nameBn)}
             </h2>
           </div>
-          {category.items.map((item) => (
-            <article className="dish" key={item.id} data-testid="dish">
-              <div>
-                <h3 className="dish__name">{pick(item.nameEn, item.nameBn)}</h3>
-                {item.descriptionEn || item.descriptionBn ? (
-                  <p className="small muted" style={{ margin: '2px 0 0' }}>
-                    {pick(item.descriptionEn ?? '', item.descriptionBn ?? '')}
-                  </p>
-                ) : null}
-                <div className="dish__meta">
-                  <span className="price">{formatMoney(item.price, locale)}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    {item.prepTimeMinutes} {t('menu.minutes')}
-                  </span>
-                  {item.isVeg && <span>· {t('menu.veg')}</span>}
-                  {!item.availableNow && (
-                    <span className="badge badge--warn">{t('menu.unavailable')}</span>
-                  )}
-                  {item.spicyOptions.length > 0 && (
-                    <span className="badge" aria-hidden="true">
-                      <Icon name="flame" size={12} /> {item.spicyOptions.length}
-                    </span>
-                  )}
+          {category.items.map((item) => {
+            const name = pick(item.nameEn, item.nameBn);
+            return (
+              <article className="dish dish--media" key={item.id} data-testid="dish">
+                {/* The thumbnail is the shared element: it is what grows into the sheet. */}
+                <div
+                  className="dish__thumb"
+                  ref={(element) => {
+                    thumbs.current[item.id] = element;
+                  }}
+                >
+                  <DishMedia
+                    src={item.imageUrl}
+                    alt={name}
+                    sizes={MEDIA_SIZES.thumb}
+                    initial={name.slice(0, 1)}
+                  />
                 </div>
-              </div>
-              <button
-                type="button"
-                className="btn btn--primary dish__add"
-                disabled={!item.availableNow}
-                aria-label={`${t('menu.add')}: ${pick(item.nameEn, item.nameBn)}`}
-                onClick={() => openDish(item)}
-              >
-                <Icon name="arrow-right" size={18} />
-              </button>
-            </article>
-          ))}
+                <div>
+                  <h3 className="dish__name">{name}</h3>
+                  {item.descriptionEn || item.descriptionBn ? (
+                    <p className="small muted" style={{ margin: '2px 0 0' }}>
+                      {pick(item.descriptionEn ?? '', item.descriptionBn ?? '')}
+                    </p>
+                  ) : null}
+                  <div className="dish__meta">
+                    <span className="price">{formatMoney(item.price, locale)}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {item.prepTimeMinutes} {t('menu.minutes')}
+                    </span>
+                    {item.isVeg && <span>· {t('menu.veg')}</span>}
+                    {!item.availableNow && (
+                      <span className="badge badge--warn">{t('menu.unavailable')}</span>
+                    )}
+                    {item.spicyOptions.length > 0 && (
+                      <span className="badge" aria-hidden="true">
+                        <Icon name="flame" size={12} /> {item.spicyOptions.length}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn--primary dish__add"
+                  disabled={!item.availableNow}
+                  aria-label={`${t('menu.add')}: ${name}`}
+                  onClick={() => openDish(item, thumbs.current[item.id] ?? null)}
+                >
+                  <Icon name="arrow-right" size={18} />
+                </button>
+              </article>
+            );
+          })}
         </section>
       ))}
 
@@ -322,14 +367,16 @@ function DishSheet({
           </button>
         </div>
 
-        <div className="dish-media" style={{ marginBottom: 'var(--sp-3)' }}>
-          {item.imageUrl ? (
-            <img src={item.imageUrl} alt={pick(item.nameEn, item.nameBn)} loading="lazy" />
-          ) : (
-            <div className="dish-media__placeholder" aria-hidden="true">
-              {pick(item.nameEn, item.nameBn).slice(0, 1)}
-            </div>
-          )}
+        <div style={{ marginBottom: 'var(--sp-3)' }}>
+          <DishMedia
+            src={item.imageUrl}
+            alt={pick(item.nameEn, item.nameBn)}
+            sizes={MEDIA_SIZES.hero}
+            priority
+            className="sheet-hero"
+            transitionName="dish-hero"
+            initial={pick(item.nameEn, item.nameBn).slice(0, 1)}
+          />
         </div>
 
         <div className="row row--between" style={{ marginBottom: 'var(--sp-3)' }}>
