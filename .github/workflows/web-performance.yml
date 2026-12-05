@@ -51,13 +51,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     needs: budgets
-    env:
-      # The app refuses to boot without a database URL; the pages exercised here render
-      # their shell before any query, and failures are visible in the report.
-      DATABASE_URL: postgresql://qrdining_app@127.0.0.1:5432/postgres
-      CLAMAV_HOST: 127.0.0.1
-      TRUSTED_PROXY_CIDRS: 127.0.0.1/32
-      NODE_ENV: production
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -72,7 +65,14 @@ jobs:
       - run: npm run build -w @qrdining/shared
       - run: npm rebuild esbuild
       - run: npm run build -w @qrdining/web
+      # The runtime env is scoped to the two steps that need it: `NODE_ENV=production` at
+      # job level makes `npm ci` skip devDependencies, and the build needs them.
       - name: start web
+        env:
+          DATABASE_URL: postgresql://qrdining_app@127.0.0.1:5432/postgres
+          CLAMAV_HOST: 127.0.0.1
+          TRUSTED_PROXY_CIDRS: 127.0.0.1/32
+          NODE_ENV: production
         run: |
           (cd apps/web && npx next start -p 3000 -H 127.0.0.1 > /tmp/next.log 2>&1 &)
           for i in $(seq 1 60); do
@@ -81,6 +81,8 @@ jobs:
           done
           echo "web did not start"; tail -50 /tmp/next.log; exit 1
       - name: lighthouse ci
+        env:
+          NODE_ENV: production
         run: npx --yes @lhci/cli@0.14.x autorun --config=apps/web/lighthouserc.json
       - name: upload report
         if: always()
