@@ -78,7 +78,7 @@ export default defineConfig({
             PORT: '3001',
             NODE_ENV: 'test',
             PAYMENT_GATEWAY: 'mock',
-            MOCK_GATEWAY_SECRET: '4f8b2c9d1e6a7b30c5d9e2f7a1b4c806d3e7f2a9b5c1d8e4',
+            MOCK_GATEWAY_SECRET: 'mock-gateway-fixture-not-a-credential',
             JWT_SECRET: 'e2e-only-jwt-secret-e2e-only-jwt-secret',
             MFA_ENCRYPTION_KEY: 'e2e-only-mfa-key-e2e-only-mfa-key32',
             COOKIE_SECURE: 'false',

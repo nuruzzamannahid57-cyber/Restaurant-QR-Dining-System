@@ -3,7 +3,10 @@ import { ConfigValidationError, inspectSecret, loadConfig } from './env.schema';
 
 const STRONG_JWT = 'a-strong-signing-key-0123456789-abcdefghijklmnop';
 const STRONG_MFA_KEY = Buffer.from('0123456789abcdef0123456789abcdef', 'utf8').toString('base64');
-const STRONG_MOCK_SECRET = 'f3a9c1e7b5d20846ac91fe3b7d5c2a08e6b4d1f9a7c3e5b8';
+// A fixture, spelled out rather than random: it must differ from RETIRED_MOCK_SECRET,
+// nothing else about it matters, and a 48-hex string here is one secret scanner away from
+// a permanent red check.
+const STRONG_MOCK_SECRET = 'mock-gateway-fixture-not-a-credential';
 const SSLCOMMERZ_CREDENTIALS = {
   SSLCOMMERZ_STORE_ID: 'bhojonlive',
   SSLCOMMERZ_STORE_PASSWORD: 'live-store-password-9d2f',
