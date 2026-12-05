@@ -129,6 +129,30 @@ jobs:
           fi
           exit $status
 
+      # Numbers, not just pass/fail: the worst value per metric across the guest routes,
+      # emitted as notices so a reviewer can see what the gate actually measured.
+      - name: lighthouse numbers
+        if: always()
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = ".lighthouseci/assertion-results.json";
+            if (!fs.existsSync(path)) { console.log("::notice::no assertion results"); process.exit(0); }
+            const results = JSON.parse(fs.readFileSync(path, "utf8"));
+            const worst = new Map();
+            for (const r of results) {
+              if (typeof r.actual !== "number") continue;
+              const key = `${r.auditId}.${r.auditProperty ?? ""}`.replace(/\.$/, "");
+              const current = worst.get(key);
+              if (!current || r.actual > current) worst.set(key, r.actual);
+            }
+            const ms = ["largest-contentful-paint", "first-contentful-paint", "total-blocking-time", "interactive", "speed-index"];
+            for (const [key, value] of worst) {
+              const pretty = ms.includes(key) ? `${Math.round(value)} ms` : (Math.round(value * 1000) / 1000).toString();
+              console.log(`::notice::lighthouse ${key} (worst guest route) = ${pretty}`);
+            }
+          ' || true
+
       - name: upload report
         if: always()
         uses: actions/upload-artifact@v4
