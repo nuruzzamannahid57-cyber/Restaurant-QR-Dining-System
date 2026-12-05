@@ -294,6 +294,20 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # The runner's default client can be newer than the 16.x server, and a newer
+      # pg_dump writes `SET transaction_timeout` that a 16 server rejects. The drill
+      # must exercise the versions production runs, so both sides are pinned to 16.
+      - name: Install the PostgreSQL 16 client
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsS -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
+          https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-16
+          psql --version
       # A small stand-in schema: the drill compares every table's row count, so the
       # data has to look like data, not like one empty table.
       - name: Seed a database to back up
