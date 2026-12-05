@@ -1,0 +1,66 @@
+# Log shipping: containers → append-only object storage, and (optionally) an
+# interactive store for querying.
+#
+# "Append-only" is a property of the destination, not of this file: the bucket has
+# versioning on and object lock in governance mode for 90 days, and the writer's
+# credentials have `s3:PutObject` only. Nothing in the stack can delete or rewrite
+# a shipped log line — including an administrator with the API's own credentials.
+#
+#   vector --config deploy/observability/vector.toml
+#
+# Data handling: the API scrubs secrets before it logs (src/logging/scrubber.ts),
+# and the scrubber is applied again here as a last line of defence.
+
+[sources.docker]
+type = "docker_logs"
+include_containers = ["qrdining-api", "qrdining-web", "qrdining-edge", "qrdining-backup"]
+
+[transforms.parse_json]
+type = "remap"
+inputs = ["docker"]
+source = '''
+  # Caddy and the API both emit JSON; anything else is kept as a plain message.
+  parsed = parse_json(.message) ?? {}
+  .event = parsed
+  .service = .container_name
+  .container_created = .container_created_at
+  .timestamp = .timestamp
+'''
+
+[transforms.redact]
+type = "remap"
+inputs = ["parse_json"]
+source = '''
+  # Defence in depth: the API already scrubs, this catches anything that slipped
+  # through (a stack trace with a connection string, a gateway payload).
+  .event = redact(.event, filters: [r'(?i)(password|secret|token|authorization|api[_-]?key)'])
+  del(.event.rawBody)
+'''
+
+[sinks.s3_archive]
+type = "aws_s3"
+inputs = ["redact"]
+bucket = "${LOG_SHIP_S3_BUCKET}"
+key_prefix = "${LOG_SHIP_S3_PREFIX}%Y/%m/%d/"
+region = "${AWS_REGION}"
+encoding.codec = "ndjson"
+compression = "gzip"
+framing.method = "newline_delimited"
+# Large batches: fewer, bigger objects are cheaper and easier to seal with object lock.
+batch.max_events = 10000
+batch.timeout_secs = 300
+healthcheck.enabled = false
+
+[sinks.alert_hook]
+type = "http"
+inputs = ["redact"]
+uri = "${ALERT_WEBHOOK_URL}"
+method = "post"
+encoding.codec = "json"
+# Only security-relevant events leave the log archive for the pager; everything
+# else is queried from S3 when someone asks a question.
+filter.condition = '''
+  match(.event.action, r'(?i)auth\.(login_failed|account_locked|refresh_reuse_detected)|payment\.(mismatch|velocity_alert)|reconciliation\.mismatch|prize\.budget')
+'''
+request.timeout_secs = 10
+batch.max_events = 50

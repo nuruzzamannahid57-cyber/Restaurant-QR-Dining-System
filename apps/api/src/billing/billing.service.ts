@@ -4,7 +4,7 @@ import { AuditService } from '../audit/audit.service';
 import { ApiError } from '../common/problem';
 import { DB } from '../database/database.module';
 import { Db } from '../database/db.port';
-import { BillRow } from '../database/billing.types';
+import { BillRow, PaymentRow } from '../database/billing.types';
 import { AdminActor } from '../floor/tables.service';
 import { RealtimeBus, STAFF_ROOM, tableRoom } from '../realtime/realtime.bus';
 import { computeBill, splitEqually, sumMoney } from './bill.math';
@@ -90,6 +90,7 @@ export class BillingService {
           discountNote: null,
           discountApprovedById: null,
           discountSecondApproverId: null,
+          couponId: null,
           amountPaid: '0.00',
           requestedAt: null,
           paidAt: null,
@@ -126,6 +127,20 @@ export class BillingService {
     });
 
     return view;
+  }
+
+  /**
+   * The open bill of a table's current visit, plus its payments.
+   *
+   * The cashier console works table-first ("table 4 has asked for the bill"), not
+   * bill-first, so it needs this one lookup. It is read-only and exposes nothing
+   * the cashier cannot already see from the floor view and a printed bill.
+   */
+  async forTable(tableId: string): Promise<{ bill: BillView; payments: PaymentRow[] }> {
+    const session = await this.db.tableSessions.activeByTable(tableId);
+    if (!session) throw new ApiError('SESSION_INVALID', 'This table has no open visit.');
+    const bill = await this.forSession(session.id, tableId);
+    return { bill, payments: await this.db.payments.listByBill(bill.id) };
   }
 
   async forStaff(billId: string, shareCount?: number): Promise<BillView> {

@@ -1,0 +1,219 @@
+# Production stack.
+#
+#   cp .env.production.example .env.production     # fill every blank; boot refuses otherwise
+#   docker compose -f docker-compose.prod.yml --env-file .env.production up -d
+#
+# Two networks, on purpose:
+#   edge      — the reverse proxy, the web tier and the API. Published ports: 80, 443.
+#   internal  — the API, PostgreSQL, ClamAV and the backup job. `internal: true`, so
+#               nothing on it can reach the internet and nothing outside can reach it.
+# PostgreSQL and ClamAV therefore have no route from the internet *and* no published
+# port; the API is the only process that speaks to either.
+
+name: qrdining
+
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: '10m'
+      max-file: '5'
+
+services:
+  db:
+    image: postgres:16.4-alpine
+    <<: *hardening
+    environment:
+      POSTGRES_DB: qrdining
+      # The bootstrap superuser. Applications never use it: initdb creates the
+      # three scoped roles below, and this account exists only to create them.
+      POSTGRES_USER: qrdining_owner
+      POSTGRES_PASSWORD: ${POSTGRES_OWNER_PASSWORD:?set POSTGRES_OWNER_PASSWORD}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD}
+      MIGRATE_DB_PASSWORD: ${MIGRATE_DB_PASSWORD:?set MIGRATE_DB_PASSWORD}
+      BACKUP_DB_PASSWORD: ${BACKUP_DB_PASSWORD:?set BACKUP_DB_PASSWORD}
+      # Checksums on: a silently corrupted page is worse than a failed query.
+      POSTGRES_INITDB_ARGS: '--data-checksums'
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./deploy/postgres/initdb:/docker-entrypoint-initdb.d:ro
+    networks: [internal]
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U qrdining_owner -d qrdining']
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    stop_grace_period: 60s
+    # No `ports:`. Reaching this database from a laptop is a tunnel, not a mapping.
+
+  migrate:
+    build:
+      context: .
+      target: build
+    command: ['npx', 'prisma', 'migrate', 'deploy', '--schema', 'apps/api/prisma/schema.prisma']
+    environment:
+      # The migration role owns the schema; the app role cannot alter it.
+      DATABASE_URL: postgresql://qrdining_migrate:${MIGRATE_DB_PASSWORD}@db:5432/qrdining?schema=public
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [internal]
+    security_opt: ['no-new-privileges:true']
+    cap_drop: [ALL]
+    restart: 'no'
+
+  api:
+    build:
+      context: .
+      target: runtime
+    <<: *hardening
+    env_file: [.env.production]
+    environment:
+      NODE_ENV: production
+      PORT: '4000'
+      PERSISTENCE: prisma
+      # The unprivileged, DML-only role. It cannot create, drop or alter.
+      DATABASE_URL: postgresql://qrdining_app:${APP_DB_PASSWORD}@db:5432/qrdining?schema=public
+      CLAMAV_HOST: clamav
+      CLAMAV_PORT: '3310'
+      # Caddy is the only thing that may set X-Forwarded-For; the edge subnet is
+      # the only address the API ever sees as a peer.
+      TRUSTED_PROXY_CIDRS: 172.28.0.0/24
+      TRUSTED_PROXY_HOPS: '1'
+      UPLOAD_DIR: /var/lib/qrdining/uploads
+    volumes:
+      - uploads:/var/lib/qrdining/uploads
+    tmpfs:
+      - /tmp:size=64m
+    read_only: true
+    networks: [edge, internal]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      clamav:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+    stop_grace_period: 30s
+
+  clamav:
+    image: clamav/clamav:1.4
+    <<: *hardening
+    environment:
+      CLAMAV_NO_MILTERD: 'true'
+      # freshclam is the only thing in the stack that needs the internet, and it
+      # needs exactly one thing from it: the signature mirrors.
+      FRESHCLAM_CHECKS: '4'
+    volumes:
+      - clamav-data:/var/lib/clamav
+    # Two networks, deliberately asymmetric:
+    #   internal      — the API reaches clamd here; nothing on this network egresses.
+    #   clamav-egress — outbound only, for freshclam. No ports are published on
+    #                   either, so there is no inbound route from anywhere.
+    # Docker cannot restrict egress to specific hosts, so the allowlist lives one
+    # layer down: deploy/clamav/egress-allowlist.sh installs DOCKER-USER rules that
+    # permit the ClamAV mirrors on 443 and drop everything else from this subnet.
+    networks:
+      internal:
+      clamav-egress:
+    healthcheck:
+      test: ['CMD-SHELL', 'clamdcheck.sh']
+      interval: 30s
+      timeout: 10s
+      retries: 20
+      start_period: 300s
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        API_ORIGIN: http://api:4000
+    <<: *hardening
+    environment:
+      NODE_ENV: production
+      PORT: '3000'
+      API_ORIGIN: http://api:4000
+    tmpfs:
+      - /tmp:size=32m
+    read_only: true
+    networks: [edge, internal]
+    depends_on:
+      api:
+        condition: service_started
+
+  # Nightly, encrypted, off-site. The container is a scheduler around the same
+  # scripts an operator can run by hand (deploy/backup/README.md).
+  backup:
+    build:
+      context: .
+      dockerfile: deploy/backup/Dockerfile
+    <<: *hardening
+    entrypoint: ['/opt/backup/backup-loop.sh']
+    environment:
+      SOURCE_DATABASE_URL: postgresql://qrdining_backup:${BACKUP_DB_PASSWORD}@db:5432/qrdining?schema=public
+      BACKUP_ENCRYPTION: ${BACKUP_ENCRYPTION:-age}
+      BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT:-}
+      BACKUP_OPENSSL_PASSPHRASE: ${BACKUP_OPENSSL_PASSPHRASE:-}
+      BACKUP_DIR: /var/backups/qrdining
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+      BACKUP_RETAIN_COPIES: ${BACKUP_RETAIN_COPIES:-14}
+      BACKUP_REMOTE: ${BACKUP_REMOTE:-}
+    volumes:
+      - ./deploy/backup:/opt/backup:ro
+      - backups:/var/backups/qrdining
+    networks: [internal]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  edge:
+    image: caddy:2.8-alpine
+    <<: *hardening
+    environment:
+      SITE_HOST: ${SITE_HOST:?set SITE_HOST}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL}
+    ports:
+      - '80:80'
+      - '443:443'
+      - '443:443/udp'
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [edge]
+    depends_on: [web, api]
+
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+  internal:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.29.0.0/24
+  # Not `internal`: freshclam must reach the mirrors. Nothing else joins it, no
+  # ports are published, and the host firewall narrows egress to the allowlist.
+  clamav-egress:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+volumes:
+  db-data:
+  clamav-data:
+  uploads:
+  backups:
+  caddy-data:
+  caddy-config:

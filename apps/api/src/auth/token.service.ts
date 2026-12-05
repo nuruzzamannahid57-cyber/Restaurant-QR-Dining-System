@@ -14,7 +14,8 @@ export type StepUpPurpose =
   | 'TOKEN_ROTATION'
   | 'SETTINGS'
   | 'CASH_CONFIRM'
-  | 'AUDIT_EXPORT';
+  | 'AUDIT_EXPORT'
+  | 'ANALYTICS_EXPORT';
 
 export interface AccessClaims {
   readonly sub: string;

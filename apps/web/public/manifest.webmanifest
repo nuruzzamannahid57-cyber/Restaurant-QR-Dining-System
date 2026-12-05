@@ -1,0 +1,13 @@
+{
+  "name": "Bhojondine — QR dining",
+  "short_name": "Bhojondine",
+  "description": "Scan, order, eat. No app, no queue.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#fbfaf7",
+  "theme_color": "#8a1c1c",
+  "lang": "en",
+  "icons": [{ "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

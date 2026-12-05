@@ -1,0 +1,34 @@
+# Scrape configuration. Only the internal network is scraped; nothing here is
+# published by docker-compose.prod.yml.
+global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+  external_labels:
+    env: production
+    site: qrdining
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['alertmanager:9093']
+
+scrape_configs:
+  - job_name: api
+    metrics_path: /health/ready # liveness of the API itself
+    static_configs:
+      - targets: ['api:4000']
+
+  - job_name: postgres
+    static_configs:
+      - targets: ['postgres-exporter:9187']
+
+  - job_name: node
+    static_configs:
+      - targets: ['node-exporter:9100']
+
+  - job_name: caddy
+    static_configs:
+      - targets: ['edge:2019'] # admin off in production; /metrics is exposed by caddy's prometheus directive

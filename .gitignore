@@ -18,6 +18,8 @@ junit.xml
 .env
 .env.*
 !.env.example
+# The production template holds names and comments, never values.
+!.env.production.example
 
 # prisma generated client (recreated by `npm run db:generate`)
 apps/api/src/generated/

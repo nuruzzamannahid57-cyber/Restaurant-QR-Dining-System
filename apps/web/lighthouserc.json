@@ -1,0 +1,69 @@
+{
+  "ci": {
+    "collect": {
+      "url": ["http://127.0.0.1:3000/t/dev-token/menu", "http://127.0.0.1:3000/t/dev-token/orders"],
+      "numberOfRuns": 3,
+      "settings": {
+        "throttlingMethod": "simulate",
+        "throttling": {
+          "rttMs": 150,
+          "throughputKbps": 1638,
+          "cpuSlowdownMultiplier": 4
+        },
+        "screenEmulation": {
+          "mobile": true,
+          "width": 390,
+          "height": 844,
+          "deviceScaleFactor": 3
+        },
+        "formFactor": "mobile",
+        "skipAudits": ["canonical", "is-crawlable", "robots-txt"]
+      }
+    },
+    "upload": {
+      "target": "filesystem",
+      "outputDir": ".lighthouseci"
+    },
+    "assert": {
+      "assertions": {
+        "largest-contentful-paint": [
+          "error",
+          {
+            "maxNumericValue": 2500
+          }
+        ],
+        "first-contentful-paint": [
+          "error",
+          {
+            "maxNumericValue": 1800
+          }
+        ],
+        "cumulative-layout-shift": [
+          "error",
+          {
+            "maxNumericValue": 0.02
+          }
+        ],
+        "total-blocking-time": [
+          "error",
+          {
+            "maxNumericValue": 200
+          }
+        ],
+        "interactive": [
+          "warn",
+          {
+            "maxNumericValue": 3500
+          }
+        ],
+        "uses-responsive-images": "off",
+        "unused-javascript": [
+          "warn",
+          {
+            "maxLength": 1
+          }
+        ]
+      }
+    }
+  }
+}

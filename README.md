@@ -5,7 +5,7 @@ A production-ready, mobile-first QR dining platform for a single restaurant: gue
 and pay the bill (bKash / Nagad / Rocket, card or bank via SSLCommerz or aamarPay, or cash), and leave a moderated
 review. Staff get a kitchen display, waiter console, cashier console and an admin back office.
 
-Currency: **BDT (৳)** · Languages: **English + বাংলা** · Status: **Step 3 (backend foundation) — awaiting approval**
+Currency: **BDT (৳)** · Languages: **English + বাংলা** · Status: **Step 7 (web apps) — awaiting approval**
 
 ## What exists right now
 
@@ -16,10 +16,22 @@ Currency: **BDT (৳)** · Languages: **English + বাংলা** · Status: *
 | Prisma schema (36 models, 28 enums) + hand-written initial migration, executed against PostgreSQL 16 in CI                                                                                                     | Seed of 10 tables / 30 dishes / sample orders (needs the menu modules)                   |
 | Auth: argon2id, mandatory TOTP for **every** staff role with an enrolment grace window, pinned-alg JWT (10 min), rotating refresh with reuse detection, `__Host-` cookies, CSRF double-submit, step-up re-auth | Email (Nodemailer/Resend), PDF bills                                                     |
 | RBAC with a CI-enforced authorization matrix, staff administration, restaurant settings, hash-chained audit log                                                                                                | Socket.IO gateway                                                                        |
-| Venue-aware rate limiting (a restaurant is never blocked as a whole), structured logs with scrubbing, security headers                                                                                         |                                                                                          |
+| Venue-aware rate limiting (a restaurant is never blocked as a whole), structured logs with scrubbing, security headers                                                                                         | Customer PWA, kitchen/waiter/cashier/admin screens (steps 7–9)                           |
+| Games (4 server-authoritative engines, preset reactions only, daily leaderboard) and ADMIN analytics (DoD/MoM/YoY in integer paisa, peak hours, turnover, ratings, CSV/XLSX export)                            | UI for either                                                                            |
+| Prize coupons hardened before launch: visit-bound, device-checked, hard-capped in paisa, daily count/value budget with an 80 % alert, reversed by refund (D-44)                                                | Prizes stay switched off until their UI ships                                            |
 | CI (lint, typecheck, unit + e2e, migrations on real Postgres, CodeQL, Semgrep, gitleaks, npm audit, Trivy, SBOM), Dockerfile, seed script                                                                      |                                                                                          |
 
-159 tests across 18 suites — see [docs/test-cases/foundation.md](docs/test-cases/foundation.md) for the executed plan.
+396 tests: 376 in 44 API suites (2 skipped locally — the ClamAV and PostgreSQL-only ones — with 7
+tests skipped) and 20 web tests across 6 Vitest files. Playwright E2E specs ship with the app and run
+with `npm run test:e2e:web`.
+
+The API now covers the whole guest and staff backend: floor/sessions, bilingual menu, multi-round
+ordering with ETA, kitchen display, billing and payments (cash, bKash/Nagad/Rocket via SSLCommerz or
+aamarPay, refunds, e-bill by email), reviews, **table-vs-table games** and **admin analytics with
+formula-injection-safe exports**. Prize coupons are built but switched off: they pay out only to a
+visit that ordered, from a player on a different device, inside a daily count-and-value budget, and
+are capped in paisa. See [docs/decisions.md](docs/decisions.md) D-36…D-44 for the reasoning behind
+the last steps.
 
 ## Docs
 
@@ -131,17 +143,65 @@ address, every IP-keyed control is replaced by a table/device key for addresses 
 Go-live requires an independent penetration test — see
 [security-checklist.md](docs/security-checklist.md).
 
+## The web apps (step 7)
+
+`apps/web` is a Next.js 15 App Router application in two halves, served from one origin:
+
+| Half      | Routes                                                                                    | What it does                                                                                                                                                                                 |
+| --------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Guest PWA | `/t/{token}` → `menu`, `cart`, `orders`, `bill`, `pay`, `review`, `games`, `games/{code}` | Scan → seating PIN → bilingual menu with spice levels and add-ons → cart (offline-tolerant) → live order tracking with waiting time → waiter call → bill with prize code → payment → review. |
+| Staff     | `/staff/login`, `/staff/kitchen`, `/staff/waiter`, `/staff/cashier`                       | Kitchen queue (big targets, ticket age, one-tap advance), floor calls and seating requests, cashier floor grid with the bill and cash confirmation under a step-up token.                    |
+| Admin     | `/admin`, `/admin/menu`, `/admin/users`, `/admin/settings`, `/admin/reviews`              | Revenue and AOV with day-over-day change, prize-budget meter, menu availability toggles, staff list, prize/VAT settings behind a step-up, review moderation.                                 |
+
+Run it locally:
+
+```bash
+npm ci
+npm run build -w @qrdining/shared
+npm run db:seed            # or PERSISTENCE=memory for a throwaway instance
+npm run dev:web            # http://localhost:3000, proxying /api to API_ORIGIN (default :3001)
+```
+
+Security properties the app is built to (and the Playwright suite asserts): nonce-based CSP without
+`script-src 'unsafe-inline'`, no `dangerouslySetInnerHTML` anywhere, all user text rendered as text,
+CSRF token on every mutation, no tokens in `localStorage`, no secrets in the client bundle, the
+session token moved out of the address bar on first paint with `Referer` suppressed, and the verified
+restaurant name + table number shown above the payment buttons. Details in
+[docs/decisions.md](docs/decisions.md) D-45.
+
 ## Build order
 
 1. ✅ Architecture + ERD + Prisma schema + security design (approved)
 2. ✅ REST + WebSocket API specification (approved)
 3. ✅ Backend foundation: monorepo, config, Prisma, auth/RBAC, users, settings, audit, rate limiting, CI, Docker ← **current gate**
-4. Backend modules: tables/QR → menu → sessions/orders/ETA → waiter calls → billing/payments → reviews → games → analytics
-5. Customer PWA
-6. Kitchen / waiter / cashier screens
-7. Admin screens
+4. ✅ Backend modules: tables/QR → menu → sessions/orders/ETA → waiter calls → billing/payments → reviews → games → analytics
+5. ✅ Prize hardening: visit-bound, capped, budgeted, reversible coupons (D-44)
+6. ✅ Web apps: guest PWA, kitchen / waiter / cashier consoles, admin back office ← **current gate**
+7. ⏸️ Deployment hardening, pen-test preparation, launch checklist (awaiting approval)
 8. Seed data (10 tables, 30 items, analytics orders) + end-to-end tests
 9. Deployment runbook, QR printing, captive-portal WiFi setup
 
 Payment gateways run in **mock mode** until merchant credentials are supplied, so the full
 order → kitchen → pay → review flow is testable end-to-end without going live.
+
+## Steps 8–10: deployment, verification and launch
+
+| Area                                             | Where to start                                                                                                                                                   |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Production stack (compose, images, roles, proxy) | [docs/deployment.md](docs/deployment.md), `docker-compose.prod.yml`, `deploy/`                                                                                   |
+| Backups and the nightly restore drill            | [deploy/backup/README.md](deploy/backup/README.md)                                                                                                               |
+| Alert rules and runbooks                         | `deploy/observability/`, [docs/oncall.md](docs/oncall.md)                                                                                                        |
+| Threat model and control traceability            | [docs/threat-model.md](docs/threat-model.md), [docs/traceability.md](docs/traceability.md)                                                                       |
+| Penetration-test pack                            | [docs/pen-test-pack.md](docs/pen-test-pack.md), [docs/pen-test-findings.csv](docs/pen-test-findings.csv)                                                         |
+| Failure drills and load tests                    | [docs/failure-drills.md](docs/failure-drills.md), [docs/performance.md](docs/performance.md), `loadtest/`                                                        |
+| Staff guides                                     | [docs/staff-guide-en.md](docs/staff-guide-en.md), [docs/staff-guide-bn.md](docs/staff-guide-bn.md), [docs/admin-guide.md](docs/admin-guide.md)                   |
+| Table cards and venue network                    | [docs/table-cards.md](docs/table-cards.md), [docs/captive-portal.md](docs/captive-portal.md)                                                                     |
+| Launch sequence                                  | [docs/go-live.md](docs/go-live.md), [docs/uat-checklist.md](docs/uat-checklist.md), [docs/rollback.md](docs/rollback.md)                                         |
+| Security operations                              | [docs/security-operations.md](docs/security-operations.md), [docs/incident-response.md](docs/incident-response.md), [docs/key-rotation.md](docs/key-rotation.md) |
+| What code cannot do                              | **[docs/launch-blockers.md](docs/launch-blockers.md)**                                                                                                           |
+
+Browser end-to-end tests run with `npm run test:e2e:web` (they start both servers
+themselves); they are not a CI job yet — see `docs/launch-blockers.md` item 16.
+
+Generate the printable QR cards with `node tools/qr-cards/generate.mjs` (see
+[docs/table-cards.md](docs/table-cards.md)); a sample PDF is committed.

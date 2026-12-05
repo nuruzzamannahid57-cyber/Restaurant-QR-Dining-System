@@ -1,0 +1,78 @@
+# postgres_exporter custom queries.
+#
+# The application already writes what an operator needs to alert on: the append-only
+# audit log, the e-bill queue and the daily reconciliation runs. Exporting those
+# tables as metrics means alerts describe what actually happened, not what a
+# separate counter *thinks* happened — there is no second source of truth to drift.
+#
+# Mount at /etc/postgres_exporter/queries.yaml and start the exporter with
+#   --extend.query-path=/etc/postgres_exporter/queries.yaml
+# Connect as `qrdining_backup` (pg_read_all_data): the exporter never writes.
+qrdining_audit_events:
+  query: |
+    SELECT action, count(*) AS events
+    FROM "AuditLog"
+    WHERE created_at > now() - interval '15 minutes'
+    GROUP BY action
+  metrics:
+    - action:
+        usage: LABEL
+        description: Audit action name
+    - events:
+        usage: COUNTER
+        description: Events of this action in the last 15 minutes
+
+qrdining_audit_last_event:
+  query: |
+    SELECT action, extract(epoch FROM max(created_at)) AS last_seconds
+    FROM "AuditLog"
+    GROUP BY action
+  metrics:
+    - action:
+        usage: LABEL
+    - last_seconds:
+        usage: GAUGE
+        description: Unix time of the most recent event of this action
+
+qrdining_ebill_queue:
+  query: |
+    SELECT
+      count(*) FILTER (WHERE status = 'QUEUED') AS queued,
+      count(*) FILTER (WHERE status = 'QUEUED' AND created_at < now() - interval '15 minutes') AS backlog,
+      count(*) FILTER (WHERE status = 'FAILED') AS failed
+    FROM bill_emails
+    WHERE created_at > now() - interval '24 hours'
+  metrics:
+    - queued:
+        usage: GAUGE
+    - backlog:
+        usage: GAUGE
+        description: E-bills queued more than 15 minutes ago (dispatcher stalled)
+    - failed:
+        usage: GAUGE
+
+qrdining_reconciliation:
+  query: |
+    SELECT
+      coalesce(extract(epoch FROM max(finished_at)), 0) AS last_finished_seconds,
+      coalesce(sum(mismatch_count) FILTER (WHERE business_date > current_date - 3), 0) AS mismatches_3d
+    FROM reconciliation_runs
+  metrics:
+    - last_finished_seconds:
+        usage: GAUGE
+        description: Unix time of the last completed reconciliation run
+    - mismatches_3d:
+        usage: GAUGE
+
+qrdining_payments:
+  query: |
+    SELECT
+      count(*) FILTER (WHERE status = 'PENDING') AS pending,
+      count(*) FILTER (WHERE status IN ('FAILED', 'VOIDED')) AS failed_24h
+    FROM payments
+    WHERE created_at > now() - interval '24 hours'
+  metrics:
+    - pending:
+        usage: GAUGE
+    - failed_24h:
+        usage: GAUGE

@@ -40,7 +40,15 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
       - name: Tests
-        run: npm run test -w @qrdining/api -- --coverage
+        run: |
+          set +e
+          npm run test -w @qrdining/api -- --coverage > /tmp/api-tests.log 2>&1
+          status=$?
+          if [ $status -ne 0 ]; then
+            grep -E "●|✕|Expected|Received|thrown|Exceeded" /tmp/api-tests.log | head -30 \
+              | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
+          fi
+          exit $status
       - name: Upload coverage
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -87,6 +95,41 @@ jobs:
           CLAMAV_PORT: '3310'
         run: npm run test -w @qrdining/api -- --testPathPattern uploads-clamav
 
+  web:
+    name: web · typecheck, unit, production build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build -w @qrdining/shared
+      # Vite transforms TypeScript with esbuild, whose installer is a postinstall
+      # script — skipped above, on purpose, for every other dependency. Rebuilding
+      # that one package is narrower than running arbitrary install scripts.
+      - run: npm rebuild esbuild
+      - name: Typecheck
+        run: npm run typecheck -w @qrdining/web
+      - name: Unit and component tests
+        # The log of a failing step is not always retrievable from the API, so the
+        # last lines are echoed as annotations: they are, and stay, reviewable.
+        run: |
+          set +e
+          npm run test -w @qrdining/web > /tmp/web-tests.log 2>&1
+          status=$?
+          if [ $status -ne 0 ]; then
+            tail -40 /tmp/web-tests.log | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
+          fi
+          exit $status
+      # `next build` runs the production CSP path, which is where a nonce that
+      # accidentally needs 'unsafe-inline' would fail to compile its own scripts.
+      - name: Production build
+        run: npm run build -w @qrdining/web
+
   database:
     name: migrations · seed (PostgreSQL 16)
     runs-on: ubuntu-latest
@@ -124,6 +167,9 @@ jobs:
       # This job runs NODE_ENV=production, and production refuses to boot without a
       # complete mailbox configuration — the seed loads the same validated config as
       # the server. The credentials are throwaway; the password is generated below.
+      # Production refuses to boot without a scanner host (HARDEN-05); the seed never
+      # contacts it, so a name that does not resolve is fine here.
+      CLAMAV_HOST: clamav.ci.invalid
       MAIL_TRANSPORT: smtp
       SMTP_HOST: mail.ci.invalid
       SMTP_PORT: '587'
@@ -220,3 +266,105 @@ jobs:
             --to-schema-datamodel apps/api/prisma/schema.prisma \
             --shadow-database-url "postgresql://qrdining@localhost:5432/qrdining_shadow?schema=public" \
             --exit-code
+
+  backup-drill:
+    name: backup · restore drill (PostgreSQL 16)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16.4-alpine
+        env:
+          POSTGRES_USER: qrdining
+          POSTGRES_DB: qrdining
+          # Trust inside the job's own network namespace: no password appears in
+          # this workflow, and nothing outside the runner can reach the port.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U qrdining -d qrdining"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PG_ADMIN_URL: postgresql://qrdining@localhost:5432/qrdining
+      SOURCE_DATABASE_URL: postgresql://qrdining@localhost:5432/qrdining
+      BACKUP_OPENSSL_PASSPHRASE: drill-passphrase-only-for-this-run
+      BACKUP_HMAC_KEY: drill-hmac-key-only-for-this-run-0123456789
+      BACKUP_PROM_FILE: /tmp/qrdining-backup.prom
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # The runner's default client can be newer than the 16.x server, and a newer
+      # pg_dump writes `SET transaction_timeout` that a 16 server rejects. The drill
+      # must exercise the versions production runs, so both sides are pinned to 16.
+      - name: Install the PostgreSQL 16 client
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsS -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
+          https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-16
+          # Debian's `pg_wrapper` picks the *newest* installed client unless told
+          # otherwise, so 16 goes first on PATH rather than behind a wrapper that
+          # will keep choosing something newer.
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+          /usr/lib/postgresql/16/bin/pg_dump --version
+      # A small stand-in schema: the drill compares every table's row count, so the
+      # data has to look like data, not like one empty table.
+      - name: Seed a database to back up
+        run: |
+          psql "$PG_ADMIN_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE TABLE bills (id serial primary key, total numeric(12,2), created_at timestamptz default now());
+          CREATE TABLE payments (id serial primary key, bill_id int references bills(id), amount numeric(12,2));
+          INSERT INTO bills (total) SELECT (random()*900+100)::numeric(12,2) FROM generate_series(1, 500);
+          INSERT INTO payments (bill_id, amount) SELECT id, total FROM bills;
+          SQL
+      - name: Take a backup, restore it, compare every table
+        run: |
+          set +e
+          ./deploy/backup/restore-drill.sh > /tmp/drill.log 2>&1
+          status=$?
+          if [ $status -ne 0 ]; then
+            # GitHub keeps the first ten annotations of a step, and the interesting
+            # lines are the last ones — so only the tail is emitted.
+            tail -10 /tmp/drill.log | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
+          fi
+          exit $status
+      - name: Assert the backup metric was written
+        run: |
+          test -s "$BACKUP_PROM_FILE"
+          grep -q 'qrdining_backup_last_success_seconds' "$BACKUP_PROM_FILE"
+      # A backup whose bytes no longer match its manifest must never reach
+      # pg_restore. The fixture is synthetic on purpose: it exercises the integrity
+      # gate itself, independent of how the dump above was produced.
+      - name: A tampered backup must be refused
+        run: |
+          dir="$(mktemp -d)"
+          printf 'not-a-real-dump' > "$dir/qrdining-t.dump.enc"
+          openssl dgst -sha256 -hmac "$BACKUP_HMAC_KEY" -binary "$dir/qrdining-t.dump.enc" \
+            | base64 > "$dir/qrdining-t.dump.enc.hmac"
+          sha256sum "$dir/qrdining-t.dump.enc" > "$dir/qrdining-t.dump.enc.sha256"
+          printf '{"ciphertextSha256":"%s","plaintextSha256":"%s"}' \
+            "$(printf '0%.0s' {1..64})" "$(printf '0%.0s' {1..64})" \
+            > "$dir/qrdining-t.manifest.json"
+
+          set +e
+          BACKUP_ENCRYPTION=openssl TARGET_DATABASE_URL="$PG_ADMIN_URL" \
+            BACKUP_FILE="$dir/qrdining-t.dump.enc" ./deploy/backup/restore.sh \
+            > "$dir/restore.log" 2>&1
+          status=$?
+          set -e
+
+          cat "$dir/restore.log"
+          if [ "$status" -eq 0 ]; then
+            echo "::error::a backup with a mismatched hash was restored — the integrity gate is broken"
+            exit 1
+          fi
+          if ! grep -q 'hash mismatch' "$dir/restore.log"; then
+            echo "::error::the restore failed, but not at the integrity check"
+            exit 1
+          fi
+          echo "tampered backup refused at the integrity check, as designed"

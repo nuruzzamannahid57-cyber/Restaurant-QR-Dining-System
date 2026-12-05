@@ -108,6 +108,33 @@ export const ERROR_CODES = {
   EMAIL_DOMAIN_NOT_ALLOWED: { status: 422, title: 'Validation Failed' },
   EMAIL_LIMIT_EXCEEDED: { status: 429, title: 'Too Many Requests' },
   EMAIL_RESEND_TOO_SOON: { status: 429, title: 'Too Many Requests' },
+
+  // ── games (step 6) ─────────────────────────────────────────────────────
+  GAMES_DISABLED: { status: 403, title: 'Forbidden' },
+  GAME_NOT_FOUND: { status: 404, title: 'Not Found' },
+  GAME_DISABLED: { status: 403, title: 'Forbidden' },
+  GAME_ROOM_NOT_FOUND: { status: 404, title: 'Not Found' },
+  GAME_ROOM_FULL: { status: 409, title: 'Conflict' },
+  GAME_ROOM_CLOSED: { status: 409, title: 'Conflict' },
+  GAME_SELF_JOIN: { status: 409, title: 'Conflict' },
+  GAME_NOT_PLAYER: { status: 403, title: 'Forbidden' },
+  GAME_NOT_YOUR_TURN: { status: 409, title: 'Conflict' },
+  GAME_ILLEGAL_MOVE: { status: 422, title: 'Validation Failed' },
+  GAME_ROOM_LIMIT: { status: 429, title: 'Too Many Requests' },
+  GAME_REACTION_INVALID: { status: 422, title: 'Validation Failed' },
+  LEADERBOARD_DATE_INVALID: { status: 422, title: 'Validation Failed' },
+
+  // ── analytics (step 6) ─────────────────────────────────────────────────
+  ANALYTICS_RANGE_TOO_LARGE: { status: 422, title: 'Validation Failed' },
+  ANALYTICS_BUSY: { status: 429, title: 'Too Many Requests' },
+  ANALYTICS_EXPORT_TOO_LARGE: { status: 422, title: 'Validation Failed' },
+
+  // ── prize coupons (D-44) ───────────────────────────────────────────────
+  COUPON_NOT_FOUND: { status: 404, title: 'Not Found' },
+  COUPON_NOT_YOURS: { status: 403, title: 'Forbidden' },
+  COUPON_ALREADY_USED: { status: 409, title: 'Conflict' },
+  COUPON_EXPIRED: { status: 409, title: 'Conflict' },
+  COUPON_MIN_BILL_NOT_MET: { status: 422, title: 'Validation Failed' },
 } as const satisfies Record<string, ErrorDefinition>;
 
 export type ErrorCode = keyof typeof ERROR_CODES;

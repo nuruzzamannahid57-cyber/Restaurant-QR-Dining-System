@@ -585,3 +585,192 @@ broadcast, error log) — at most once a day, so the alert keeps its weight. The
 for obtaining and uploading the file, and who owns it, is written down in
 `docs/payments-sandbox.md § 6` rather than assumed. `RC-02` covers the alert and its
 once-a-day bound.
+
+## D-41 — Games are a state machine on the server, and the client is never trusted
+
+Four games (tic-tac-toe, quiz, rock-paper-scissors, memory match) share one room model:
+a room is a pair of **tables**, each occupying one seat, and the server owns the whole
+state of the game. A move is a _proposal_; `games/engine.ts` decides whether it is legal,
+applies it, and returns the new state — or throws and changes nothing. The service cannot
+accidentally half-apply a move because it only persists what the engine returned, and the
+engine is pure (state + move in, new state out), which is why `engine.spec.ts` can prove
+"an illegal move mutates nothing" without a database.
+
+- **Turns, legality, wins.** All four engines validate seat, turn and payload. Tic-tac-toe
+  rejects out-of-turn, occupied or non-integer cells; rock-paper-scissors rejects a second
+  pick in a round; trivia rejects a second answer; memory rejects a matched or already-flipped
+  card and hands the turn to the other table on a mismatch. Win conditions are server-side
+  (`WIN_LINES`, best-of-three, five questions, all pairs matched) and a finished room records
+  `WIN`/`LOSS`/`DRAW` per seat.
+- **Hidden information stays hidden.** `publicState(state, seat)` filters per seat: the
+  opponent's RPS pick is `null` until both have chosen; the trivia answer key never leaves
+  the server (the room view carries `questionId` and the text, never `correctIndex`);
+  unflipped memory cards are `null`. The room broadcast goes through `broadcastState`, which
+  withholds anything seat-specific from _everyone_ rather than guessing.
+- **A room is private to its tables.** The code is a lookup key, not a capability: `GET
+/games/rooms/{code}`, moves, and reactions all require the caller's session table to be one
+  of the two seats. A third table gets `404`/`403` even with the right code (`GAME-04`).
+  Sockets join `game:<code>` only after the service has confirmed membership, and never on a
+  client-supplied room name (`SOCK-01`).
+- **No chat, only reactions.** `GAME_REACTIONS` is a six-emoji allow-list enforced in the
+  service; free text is refused with `GAME_REACTION_INVALID` (`GAME-09`). The socket path
+  re-validates the same list, so neither transport can smuggle a message.
+- **Abuse limits on both transports.** HTTP: 10 creates/min, 20 joins/min, 60 moves/min
+  (per table session), 10 reactions/10 s. Sockets add a per-socket budget (create 5/min,
+  join 10/min, move 60/min), plus a 500 ms minimum gap between moves from one table, enforced
+  in the service so two tabs and the REST path cannot dodge it. A table may hold three open
+  rooms at a time (`GAME_ROOM_LIMIT`).
+- **Prizes are off by default and double-capped.** With `gamePrizesEnabled`, a win issues one
+  coupon to the winning table, provided that table has not already won
+  `gamePrizeWinsPerDay` today — so a room cannot be farmed for coupons, and the coupon value
+  comes from settings (`gamePrizeDiscountType`, `gamePrizeDiscountValue`) rather than from the
+  game. Redemption is out of scope for this step; the coupon row is what step 7's billing
+  screen will consume.
+- **Admins keep the switch.** `POST /admin/games/{code}/toggle` (ADMIN, audited as
+  `games.toggled`) flips one game; `settings.gamesEnabled` is the global switch. Both are
+  checked before a room is created _and_ before a move, so switching a game off stops play
+  immediately without deleting history (`GAME-14`, `GAME-15`).
+
+Tests: `engine.spec.ts` (16 engine cases), `GAME-01…16` (catalogue, create/join, fullness,
+isolation, illegal move, out of turn, win + leaderboard, room cap, reactions, RPS hiding,
+trivia key, 500 ms spacing, date validation, admin toggle, global switch, prize abuse limit),
+`SOCK-01…03` (socket create/join/move fan-out, per-socket limit, staff refusal), and `RBAC-02`
+for every new route.
+
+## D-42 — Analytics reports money in paisa and refuses to be an expensive query
+
+The reporting module reads the operational tables, so two things matter more than the shape of
+the response: the numbers must be exact, and a single request must not be able to scan a year
+of history for free.
+
+- **Integer money, integer percentages.** Every amount is converted to paisa (`toPaisa`),
+  summed as `BigInt`, and formatted back at the edge; nothing is a float. A percentage change
+  is **basis points**, computed with `BigInt` division and rounded half-away-from-zero, so a
+  33.333… % change is `3333` bp (`"33.33"`), not `33.33333333`. When the comparison window has
+  no revenue the change is `null` rather than a misleading `0` or `Infinity`.
+- **Comparisons are windows, not vibes.** DoD is the equal-length window immediately before the
+  range; MoM shifts by one calendar month; YoY by one year. All three are half-open in intent
+  and closed in practice (`>= from && <= to`), so adjacent windows never double-count the
+  boundary millisecond — a bug the unit tests caught (`ANA-U02`).
+- **Revenue is settled money.** Revenue is the sum of `SUCCESS` payments in the window;
+  refunds are reported separately and netted for AOV. Orders are counted excluding
+  `CANCELLED`, and top items exclude cancelled items and use the price snapshot, so editing a
+  menu price today does not rewrite last month's revenue.
+- **Query-cost caps before the database.** At most 366 days per request
+  (`ANALYTICS_RANGE_TOO_LARGE`), at most 100 top items, at most 20 000 exported rows
+  (`ANALYTICS_EXPORT_TOO_LARGE`), and at most two analytics queries in flight per process —
+  a third gets `ANALYTICS_BUSY` with `Retry-After` instead of queueing and holding a
+  connection (`ANA-U11…13`). Every route is `ADMIN` only.
+- **Exports cannot run a formula.** Every cell that starts with `=`, `+`, `-`, `@`, tab or CR
+  is prefixed with `'` in CSV _and_ in the workbook; the XLSX writer emits inline strings,
+  never `<f>` elements. The workbook is produced by a small in-house OOXML writer (stored zip
+  - CRC32) rather than a new dependency, and both formats are asserted against a dish actually
+    named `=cmd|'/c calc'!A0` (`ANA-07`, `ANA-08`, `ANA-U10`). The export requires a step-up
+    token (`ANALYTICS_EXPORT`) and is audited as `analytics.exported` with the range and format.
+- **Time is venue time.** Daily buckets, peak hours and the leaderboard all use the Dhaka
+  offset (`common/business-time.ts`), not UTC: a 23:30 local order belongs to that day.
+
+## D-43 — Guest rate limits key on the table session, not on the IP
+
+The HTTP limiter's `session` scope means the staff refresh cookie. Guests have no cookie, so
+every guest request fell into one `unknown` bucket and a busy venue would 429 itself — the
+games suite surfaced this as `429`s across unrelated tables. `table_session` hashes the
+`X-Table-Session` header (never the raw token) and budgets per seating: one table cannot
+exhaust another's allowance, and a new seating starts clean. It is used by every guest game
+route, and by nothing else.
+
+## D-44 — A prize is a visit-bound, capped, budgeted coupon
+
+Prizes were the one place where the system handed out money on the basis of a game result, so
+they were shipped **off** and hardened before they could ever be switched on. Four properties
+carry the design:
+
+- **A prize needs a visit, not just a win.** The winning session must have at least one
+  non-cancelled order, and every player in the room must be on a different, identified device
+  fingerprint. Two empty tables win-trading a rematch, or one guest playing both seats from one
+  phone, now earn nothing (`PRIZE-01`, `PRIZE-02`) — those were the two cheapest ways to print
+  coupons. Missing fingerprints fail closed rather than open.
+- **The coupon belongs to the session, not the table.** `issuedToSessionId` is checked on every
+  redemption, so a leftover prize cannot be spent on the next party at the same table. The
+  policy is snapshotted onto the coupon at issue time (`minBillAmount`, `maxDiscountAmount`,
+  `discountType`, `discountValue`): changing settings later cannot inflate a coupon already in a
+  guest's hand, and redemption needs to read nothing but the coupon. Defaults are ৳500 minimum
+  bill, ৳200 hard cap.
+- **The discount is integer paisa, computed server-side, inside the bill's transaction.** The
+  percentage is applied to the subtotal, then capped, then floored at the subtotal — never the
+  other way round, so a "50 % off" coupon on a ৳1 000 bill takes ৳200, not ৳500. The claim is a
+  predicate the database evaluates (`redeemedAt IS NULL AND reversedAt IS NULL AND isActive`),
+  so two tills holding the same code produce one discount and one 409. One coupon per bill,
+  non-stackable, audited as `bill.coupon.redeemed`.
+- **The budget is checked and consumed in one serialised step.** The restaurant's day has a
+  count **and** a value budget (`gamePrizeDailyBudgetCount`, `gamePrizeDailyBudgetAmount`), and
+  each coupon is counted at its own maximum discount — the meter reports worst-case exposure,
+  never less. Issue runs in a single interactive transaction (Prisma) or under the in-memory
+  driver's prize mutex, so concurrent rooms cannot both spend the last slot (`PRIZE-04`); the
+  unique index on `issuedForRoomId` is the backstop for a retried transaction. At
+  `gamePrizeBudgetAlertPercent` (default 80 %) the staff room receives `prize.budget_alert` and
+  an audit row is written; an exhausted budget emits `prize.budget_exhausted` and issues nothing.
+- **A refund reverses, not restores.** Refunding a payment voids the coupon that bill consumed
+  (`reversedAt`, `isActive = false`, audited `bill.coupon.reversed`). A reversed coupon is dead:
+  it cannot be presented again, even on a bill that is somehow reopened (`PRIZE-07`).
+
+New surface: `POST /bills/coupon` (guest, 8 per IP per 5 minutes), `POST /staff/bills/{id}/coupon`
+(`CASHIER`/`ADMIN`, `DISCOUNT` step-up), `GET /admin/prizes/budget`. New error codes:
+`COUPON_NOT_FOUND`, `COUPON_NOT_YOURS`, `COUPON_ALREADY_USED`, `COUPON_EXPIRED`,
+`COUPON_MIN_BILL_NOT_MET`. Codes are `GIFT-XXXX-XXXX` over the look-alike-free alphabet
+(32⁸ ≈ 1.1 × 10¹²), so guessing is not a threat model but rate limiting still bounds the oracle.
+
+## D-45 — The web apps: one origin, no tokens in storage, no HTML from strings
+
+Step 7 is two products in one Next.js application: a mobile-first guest PWA at
+`/t/{token}` and the staff consoles at `/staff/*` and `/admin/*`. The decisions that
+shaped it:
+
+- **The browser only ever talks to its own origin.** `next.config.ts` rewrites
+  `/api/*` to the API's server-side `API_ORIGIN`, so the API host is never in the
+  bundle, the staff refresh cookie and the CSRF cookie are first-party, and a phone
+  on the guest Wi-Fi needs one hostname. There is no CORS exemption to get wrong.
+- **A nonce CSP, not a promise.** `middleware.ts` mints a nonce per document and
+  sends `script-src 'self' 'nonce-…' 'strict-dynamic'` with `object-src 'none'`,
+  `frame-ancestors 'none'`, `base-uri 'self'` and `form-action 'self'`; the root
+  layout reads the nonce so Next stamps its own bootstrap scripts with it. There is
+  no `'unsafe-inline'` on scripts, and `e2e/security.spec.ts` asserts the policy in a
+  real browser. `style-src` keeps `'unsafe-inline'` **only** for Next's streamed
+  critical CSS — documented, not hidden.
+- **Tokens where they cannot be lifted in bulk.** The guest's session token is
+  `sessionStorage` (per tab, per visit) and is stripped from the address bar with
+  `history.replaceState` on first paint; `Referrer-Policy: no-referrer` closes the
+  second leak. The staff access token is a module variable — never `localStorage`,
+  never a cookie the page can read — and the long-lived refresh token is an
+  HttpOnly `__Host-` cookie scoped to `/auth`. ESLint bans `localStorage` outright
+  in the web app, and the e2e suite asserts it stays empty.
+- **Text is text.** No `dangerouslySetInnerHTML` anywhere (also banned by lint);
+  reviews, dish names and notes render through JSX. The analytics export's hostile
+  dish name (`=cmd|'/c calc'!A0`) is used as an e2e fixture for exactly this.
+- **The sticker-swap defence is on screen.** The verified restaurant name and table
+  number come from `GET /t/{token}` and are shown on every guest screen — repeated
+  above the payment buttons, where a swapped sticker would otherwise cost the guest
+  real money.
+- **Ordering tolerates a dead network.** The cart is a pure reducer persisted in
+  `sessionStorage`; a failed `POST /orders` goes into an outbox with an idempotency
+  key minted once, flushed when connectivity returns, so a retry is the _same_
+  request and cannot double the food. A rejected order stops the queue and is shown
+  to the guest rather than retried forever.
+- **Polling, honestly labelled.** Step 7 polls: 2 s in a game room, 5 s in the
+  kitchen, 8 s for the order tracker, paused while the tab is hidden. A socket
+  upgrade is a step-8 item; what matters now is that no screen ever invents a state
+  the server has not sent.
+- **Bilingual by test, not by hope.** The dictionary has an `en` and a `bn` column
+  and `i18n.test.ts` fails if any key lacks Bangla or if the two columns are
+  identical. Money is formatted from integer paisa in both locales, so ৳১,২৫০ and
+  ৳1,250 are the same number.
+- **Accessibility is in the component, not the process.** Native `<dialog>` for the
+  dish sheet (focus trap and Escape for free), 48 px tap targets, visible focus
+  rings, `aria-pressed` chips, `aria-live` for quantity and status, a skip link,
+  table captions, and `prefers-reduced-motion` honoured.
+- **Tests ship with the screens.** 20 Vitest tests cover the money/cart/outbox/i18n
+  rules and the menu component (bilingual render, unavailable dishes, filtering);
+  Playwright drives scan → order → kitchen → pay → review and the three browser
+  security properties. Playwright needs both servers and is run locally
+  (`npm run test:e2e:web`); wiring it into CI belongs to the deployment step, with
+  a seeded database.

@@ -1,0 +1,140 @@
+# The performance gate.
+#
+# Two independent gates, both of which fail the build:
+#   1. bundle-size — gzip kilobytes per route, measured from the built app (cheap, exact)
+#   2. Lighthouse — LCP <= 2.5 s, CLS <= 0.02, TBT <= 200 ms, emulated mid-range Android
+#      on a 1.6 Mbps link, three runs, median
+#
+# It runs on every change to the web app rather than only on main, because a
+# regression that reaches main has already reached a guest.
+name: web performance
+
+on:
+  push:
+    branches: ['**']
+    paths: ['apps/web/**', 'scripts/check-bundle-size.mjs', '.github/workflows/web-performance.yml']
+  pull_request:
+    paths: ['apps/web/**', 'scripts/check-bundle-size.mjs', '.github/workflows/web-performance.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-perf-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  budgets:
+    name: bundle budgets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      # The workspace shared package must be built before the web app can type-check or
+      # bundle; `esbuild` is the one dependency whose postinstall we need (it is skipped
+      # above on purpose), and rebuilding that single package is narrower than running
+      # every install script.
+      - run: npm run build -w @qrdining/shared
+      - run: npm rebuild esbuild
+      - run: npm run build -w @qrdining/web
+      # Exits non-zero when a route is over its gzip budget: a regression fails the PR.
+      - name: gzip budget per route (fails on regression)
+        run: node scripts/check-bundle-size.mjs
+
+  lighthouse:
+    name: lighthouse (mobile, 4G)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    needs: budgets
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      # The workspace shared package must be built before the web app can type-check or
+      # bundle; `esbuild` is the one dependency whose postinstall we need (it is skipped
+      # above on purpose), and rebuilding that single package is narrower than running
+      # every install script.
+      - run: npm run build -w @qrdining/shared
+      - run: npm rebuild esbuild
+      - run: npm run build -w @qrdining/web
+      # The runtime env is scoped to the two steps that need it: `NODE_ENV=production` at
+      # job level makes `npm ci` skip devDependencies, and the build needs them.
+      - name: start web
+        env:
+          DATABASE_URL: postgresql://qrdining_app@127.0.0.1:5432/postgres
+          CLAMAV_HOST: 127.0.0.1
+          TRUSTED_PROXY_CIDRS: 127.0.0.1/32
+          NODE_ENV: production
+        run: |
+          (cd apps/web && npx next start -p 3000 -H 127.0.0.1 > /tmp/next.log 2>&1 &)
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3000/healthz > /dev/null; then echo "up"; exit 0; fi
+            sleep 2
+          done
+          echo "web did not start"; tail -50 /tmp/next.log; exit 1
+      - name: lighthouse collect
+        env:
+          NODE_ENV: production
+        run: |
+          set +e
+          export CHROME_PATH="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser || true)"
+          echo "chrome: ${CHROME_PATH:-not found}"
+          # `collect` and `assert` are separate steps on purpose: if collection dies, the
+          # assertion report cannot tell you anything, and mixing them hides which half broke.
+          npx --yes @lhci/cli@0.14.x collect \
+            --config=apps/web/lighthouserc.json > /tmp/lhci-collect.log 2>&1
+          status=$?
+          tail -25 /tmp/lhci-collect.log
+          if [ $status -ne 0 ]; then
+            tail -25 /tmp/lhci-collect.log | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
+          fi
+          exit $status
+
+      - name: lighthouse assert (fails the build)
+        env:
+          NODE_ENV: production
+        run: |
+          set +e
+          npx --yes @lhci/cli@0.14.x assert --config=apps/web/lighthouserc.json > /tmp/lhci-assert.log 2>&1
+          status=$?
+          cat /tmp/lhci-assert.log
+          # One annotation per failed assertion, so the reason survives even when the raw
+          # step log is not retrievable (it often is not, and a red gate with no reason is
+          # just noise). GitHub keeps the first ten annotations, so they are bounded.
+          node -e '
+            const fs = require("node:fs");
+            const path = ".lighthouseci/assertion-results.json";
+            if (!fs.existsSync(path)) process.exit(0);
+            const results = JSON.parse(fs.readFileSync(path, "utf8"));
+            const failed = results.filter((r) => !r.passed).slice(0, 8);
+            for (const r of failed) {
+              const actual =
+                r.actual === undefined ? "" : ` — actual ${Math.round(r.actual * 100) / 100}`;
+              console.log(`::error::${r.auditId}: ${r.operator} ${r.expected}${actual}`);
+            }
+          ' || true
+          if [ $status -ne 0 ]; then
+            # The reason is usually at the *top* of this log (a schema error or a thrown
+            # exception), while the useful assertion lines are at the bottom. Annotate both.
+            head -8 /tmp/lhci-assert.log | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
+            tail -8 /tmp/lhci-assert.log | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
+          fi
+          exit $status
+
+      - name: upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lighthouse-report
+          path: |
+            .lighthouseci
+            /tmp/next.log
+          retention-days: 7

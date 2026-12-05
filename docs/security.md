@@ -335,3 +335,30 @@ covered by a test; later steps are marked with their build step.
 
 A venue address never produces an `IP_ADDRESS` budget row, so a whole restaurant cannot be locked out;
 `X-Forwarded-For` is honoured only from `TRUSTED_PROXY_CIDRS` (D-26).
+
+---
+
+## 14. Verification since step 7 (steps 8–9)
+
+This document describes controls. **Which control is proven, and how, lives in
+[traceability.md](traceability.md)** — every row is an automated test or a named
+manual check, and the manual-only items are listed explicitly at the end of it.
+
+Added in steps 8–9:
+
+| Area            | Control                                                           | Evidence                                                     |
+| --------------- | ----------------------------------------------------------------- | ------------------------------------------------------------ |
+| Boot            | production refuses weak, missing, placeholder or test values      | `production-hardening.spec.ts` HARDEN-01…10                  |
+| Edge            | TLS 1.2+, HSTS, body/time limits, health-gated upstreams          | `deploy/caddy/Caddyfile`, `docs/deployment.md §6`            |
+| Trust           | `X-Forwarded-For` accepted only from the edge CIDR                | `TRUSTED_PROXY_CIDRS` requirement (HARDEN-04) + manual check |
+| Data            | least-privilege roles; app role cannot alter or delete audit rows | `deploy/postgres/initdb/01-roles.sh`                         |
+| Backups         | encrypted, versioned, off-site, **restored nightly in CI**        | `deploy/backup/`, CI job `backup · restore drill`            |
+| Detection       | alert rules over the audit log, e-bill queue, reconciliation      | `deploy/observability/alerts.yml`, `docs/oncall.md`          |
+| Abuse           | IDOR/CSRF sweep over every route; injection corpora               | `abuse-sweep.e2e-spec.ts`                                    |
+| Resilience      | races on pay/coupon, socket storm, DB down, ClamAV down           | `resilience.e2e-spec.ts`                                     |
+| Supply chain    | SHA-pinned actions, cosign-signed digests, SBOM per release       | `.github/workflows/release.yml`                              |
+| Runtime testing | ZAP baseline in CI with a reviewed gate                           | `.github/workflows/dast.yml`, `docs/dast.md`                 |
+
+Nothing in the older sections of this document should be read as verified unless it
+appears in the traceability table. Where a control is described here but is only
+checked by a human, the table says **M** and names the check.

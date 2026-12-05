@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { toMoneyString } from '@qrdining/shared';
+import { toMoneyString, fromPaisa, toPaisa } from '@qrdining/shared';
 import { defaultSettings } from '../settings/defaults';
 import {
   BillCreateData,
@@ -35,6 +35,23 @@ import {
   UserUpdateData,
 } from './db.types';
 import { DatabaseConflict, DatabaseNotFound, isUniqueViolation } from './errors';
+import type { CouponRedeemOutcome, PrizeIssueInput, PrizeIssueOutcome } from './prize.types';
+import { newCouponCode } from './coupon-code';
+import { businessDayRange } from '../common/business-time';
+import { couponDiscountPaisa, isCouponValidAt, meetsMinimumBill } from '../prizes/prize-math';
+import { computeBill } from '../billing/bill.math';
+import {
+  CouponCreateData,
+  CouponRow,
+  GameCreateData,
+  GameMoveCreateData,
+  GameMoveRow,
+  GamePlayerCreateData,
+  GamePlayerRow,
+  GameRoomCreateData,
+  GameRoomRow,
+  GameRow,
+} from './games.types';
 import type {
   BillEmailCreateData,
   BillEmailRow,
@@ -150,6 +167,29 @@ function mapOrder(raw: unknown): OrderWithItems {
   return { ...row, items: (row.items ?? []).map(mapOrderItem) };
 }
 
+interface RawGameRoom extends Omit<GameRoomRow, 'state'> {
+  state: unknown;
+}
+
+interface RawCoupon extends Omit<
+  CouponRow,
+  'discountValue' | 'minBillAmount' | 'maxDiscountAmount'
+> {
+  discountValue: Decimalish;
+  minBillAmount: Decimalish;
+  maxDiscountAmount: Decimalish;
+}
+
+function mapCoupon(raw: unknown): CouponRow {
+  const row = raw as RawCoupon;
+  return {
+    ...row,
+    discountValue: money(row.discountValue),
+    minBillAmount: money(row.minBillAmount),
+    maxDiscountAmount: money(row.maxDiscountAmount),
+  };
+}
+
 /**
  * Structural view of a Prisma model delegate. We declare only the calls this
  * layer makes, which keeps the SQL surface small and — importantly — means the
@@ -194,6 +234,13 @@ interface PrismaClientLike {
   billEmail: Delegate<BillEmailRow>;
   review: Delegate<ReviewRow>;
   reconciliationRun: Delegate<RawReconciliation>;
+  game: Delegate<GameRow>;
+  gameRoom: Delegate<RawGameRoom>;
+  gamePlayer: Delegate<GamePlayerRow>;
+  gameMove: Delegate<GameMoveRow>;
+  coupon: Delegate<RawCoupon>;
+  /** Interactive transaction: the callback gets the same delegates, scoped to it. */
+  $transaction<T>(work: (tx: PrismaClientLike) => Promise<T>): Promise<T>;
   $connect(): Promise<void>;
   $disconnect(): Promise<void>;
 }
@@ -251,12 +298,23 @@ type RawAuditLog = AuditLogRow;
 
 interface RawSettings extends Omit<
   SettingsRow,
-  'vatPercent' | 'serviceChargePercent' | 'largeCashMfaThreshold' | 'dualControlRefundThreshold'
+  | 'vatPercent'
+  | 'serviceChargePercent'
+  | 'largeCashMfaThreshold'
+  | 'dualControlRefundThreshold'
+  | 'gamePrizeDiscountValue'
+  | 'gamePrizeMinBillAmount'
+  | 'gamePrizeMaxDiscountAmount'
+  | 'gamePrizeDailyBudgetAmount'
 > {
   vatPercent: Decimalish;
   serviceChargePercent: Decimalish;
   largeCashMfaThreshold: Decimalish;
   dualControlRefundThreshold: Decimalish;
+  gamePrizeDiscountValue: Decimalish;
+  gamePrizeMinBillAmount: Decimalish;
+  gamePrizeMaxDiscountAmount: Decimalish;
+  gamePrizeDailyBudgetAmount: Decimalish;
 }
 
 const requireModule = createRequire(__filename);
@@ -279,6 +337,10 @@ function mapSettings(raw: RawSettings): SettingsRow {
     serviceChargePercent: money(raw.serviceChargePercent),
     largeCashMfaThreshold: money(raw.largeCashMfaThreshold),
     dualControlRefundThreshold: money(raw.dualControlRefundThreshold),
+    gamePrizeDiscountValue: money(raw.gamePrizeDiscountValue),
+    gamePrizeMinBillAmount: money(raw.gamePrizeMinBillAmount),
+    gamePrizeMaxDiscountAmount: money(raw.gamePrizeMaxDiscountAmount),
+    gamePrizeDailyBudgetAmount: money(raw.gamePrizeDailyBudgetAmount),
     venueIpRanges: [...raw.venueIpRanges],
     allowedPaymentHosts: [...raw.allowedPaymentHosts],
     adminIpAllowlist: [...raw.adminIpAllowlist],
@@ -973,6 +1035,310 @@ export class PrismaDb implements Db {
   readonly bills = this.billsApi;
   readonly refunds = this.refundsApi;
   readonly billEmails = this.billEmailsApi;
+  // ── games (step 6) ──────────────────────────────────────────────────
+  readonly gamesApi = {
+    list: async () => this.client.game.findMany({ orderBy: { sortOrder: 'asc' } }),
+    byCode: async (code: string) => this.client.game.findUnique({ where: { code } }),
+    create: async (data: GameCreateData) =>
+      (await this.guard(() => this.client.game.create({ data }))) as GameRow,
+    update: async (id: string, patch: Partial<Omit<GameRow, 'id' | 'code'>>) =>
+      (await this.guard(() => this.client.game.update({ where: { id }, data: patch }))) as GameRow,
+  };
+
+  readonly gameRoomsApi = {
+    create: async (data: GameRoomCreateData) =>
+      (await this.guard(() =>
+        this.client.gameRoom.create({
+          data: { ...data, status: data.status ?? 'OPEN' },
+        }),
+      )) as GameRoomRow,
+    byCode: async (code: string) => this.client.gameRoom.findUnique({ where: { code } }),
+    byId: async (id: string) => this.client.gameRoom.findUnique({ where: { id } }),
+    countActiveByTable: async (tableId: string) =>
+      this.client.gameRoom.count({
+        where: { hostTableId: tableId, status: { in: ['OPEN', 'IN_PROGRESS'] } },
+      }),
+    listByTable: async (tableId: string, limit: number) =>
+      this.client.gameRoom.findMany({
+        where: { hostTableId: tableId },
+        orderBy: { createdAt: 'desc' },
+        take: limit,
+      }),
+    update: async (id: string, patch: Partial<Omit<GameRoomRow, 'id' | 'createdAt'>>) =>
+      (await this.guard(() =>
+        this.client.gameRoom.update({ where: { id }, data: patch }),
+      )) as GameRoomRow,
+    listStale: async (before: Date, limit: number) =>
+      this.client.gameRoom.findMany({
+        where: { status: { in: ['OPEN', 'IN_PROGRESS'] }, updatedAt: { lt: before } },
+        orderBy: { updatedAt: 'asc' },
+        take: limit,
+      }),
+    listFinishedBetween: async (from: Date, to: Date) =>
+      this.client.gameRoom.findMany({
+        where: { status: 'FINISHED', endedAt: { gte: from, lte: to } },
+      }),
+  };
+
+  readonly gamePlayersApi = {
+    create: async (data: GamePlayerCreateData) =>
+      (await this.guard(() => this.client.gamePlayer.create({ data }))) as GamePlayerRow,
+    byRoomAndTable: async (roomId: string, tableId: string) =>
+      this.client.gamePlayer.findUnique({ where: { roomId_tableId: { roomId, tableId } } }),
+    listByRoom: async (roomId: string) =>
+      this.client.gamePlayer.findMany({ where: { roomId }, orderBy: { joinedAt: 'asc' } }),
+    listByRooms: async (roomIds: readonly string[]) =>
+      this.client.gamePlayer.findMany({ where: { roomId: { in: [...roomIds] } } }),
+    update: async (id: string, patch: Partial<Omit<GamePlayerRow, 'id' | 'roomId' | 'tableId'>>) =>
+      (await this.guard(() =>
+        this.client.gamePlayer.update({ where: { id }, data: patch }),
+      )) as GamePlayerRow,
+  };
+
+  readonly gameMovesApi = {
+    create: async (data: GameMoveCreateData) =>
+      (await this.guard(() => this.client.gameMove.create({ data }))) as GameMoveRow,
+    listByRoom: async (roomId: string) =>
+      this.client.gameMove.findMany({ where: { roomId }, orderBy: { moveNumber: 'asc' } }),
+    countByRoom: async (roomId: string) => this.client.gameMove.count({ where: { roomId } }),
+  };
+
+  readonly couponsApi = {
+    create: async (data: CouponCreateData) =>
+      mapCoupon(await this.guard(() => this.client.coupon.create({ data }))),
+    byCode: async (code: string) => {
+      const row = await this.client.coupon.findUnique({ where: { code } });
+      return row ? mapCoupon(row) : null;
+    },
+    listByTable: async (tableId: string) =>
+      (
+        await this.client.coupon.findMany({
+          where: { issuedToTableId: tableId },
+          orderBy: { createdAt: 'desc' },
+        })
+      ).map(mapCoupon),
+    countIssuedToTableSince: async (tableId: string, since: Date) =>
+      this.client.coupon.count({ where: { issuedToTableId: tableId, issuedAt: { gte: since } } }),
+
+    // ── prizes (D-44) ─────────────────────────────────────────────────
+    // The whole decision runs inside one interactive transaction, so the day's
+    // usage it reads is the usage the insert consumes. Two rooms finishing at the
+    // same instant cannot both spend the last coupon: the second transaction
+    // blocks on the same rows and then sees the first one's insert. The unique
+    // index on `issuedForRoomId` is the backstop if the transaction is retried.
+    issuePrize: async (input: PrizeIssueInput): Promise<PrizeIssueOutcome> => {
+      const day = businessDayRange(input.now);
+      return this.client.$transaction(async (tx) => {
+        const usage = await this.issuedUsageIn(tx, day.from, day.to);
+        const duplicate = await tx.coupon.findFirst({ where: { issuedForRoomId: input.roomId } });
+        if (duplicate) {
+          return {
+            coupon: null,
+            reason: 'DUPLICATE',
+            usedCount: usage.count,
+            usedPaisa: usage.paisa,
+          };
+        }
+        if (
+          usage.count >= input.budget.maxCount ||
+          usage.paisa + toPaisa(input.maxDiscountAmount) > input.budget.maxPaisa
+        ) {
+          return { coupon: null, reason: 'BUDGET', usedCount: usage.count, usedPaisa: usage.paisa };
+        }
+
+        try {
+          const created = await tx.coupon.create({
+            data: {
+              code: newCouponCode(),
+              titleEn: input.titleEn,
+              titleBn: input.titleBn,
+              descriptionEn: input.descriptionEn,
+              descriptionBn: input.descriptionBn,
+              discountType: input.discountType,
+              discountValue: input.discountValue,
+              minBillAmount: input.minBillAmount,
+              maxDiscountAmount: input.maxDiscountAmount,
+              isActive: true,
+              validFrom: input.validFrom,
+              validTo: input.validTo,
+              issuedToTableId: input.tableId,
+              issuedToSessionId: input.sessionId,
+              issuedForRoomId: input.roomId,
+              issuedAt: input.now,
+              redeemedAt: null,
+              redeemedOnBillId: null,
+              reversedAt: null,
+            },
+          });
+          return {
+            coupon: mapCoupon(created),
+            reason: 'ISSUED',
+            usedCount: usage.count,
+            usedPaisa: usage.paisa,
+          };
+        } catch (error) {
+          if (isUniqueViolation(error)) {
+            return {
+              coupon: null,
+              reason: 'DUPLICATE',
+              usedCount: usage.count,
+              usedPaisa: usage.paisa,
+            };
+          }
+          throw error;
+        }
+      });
+    },
+
+    redeemOnBill: async (input: {
+      code: string;
+      billId: string;
+      sessionId: string;
+      now: Date;
+    }): Promise<CouponRedeemOutcome> =>
+      this.client.$transaction(async (tx) => {
+        const rawCoupon = await tx.coupon.findUnique({ where: { code: input.code } });
+        if (!rawCoupon) return { ok: false, reason: 'NOT_FOUND' } as const;
+        const coupon = mapCoupon(rawCoupon);
+        if (!coupon.issuedToSessionId || coupon.issuedToSessionId !== input.sessionId) {
+          return { ok: false, reason: 'NOT_YOURS' } as const;
+        }
+        if (coupon.redeemedAt) return { ok: false, reason: 'ALREADY_USED' } as const;
+        if (!isCouponValidAt(coupon, input.now)) return { ok: false, reason: 'EXPIRED' } as const;
+
+        const rawBill = await tx.bill.findUnique({ where: { id: input.billId } });
+        if (!rawBill) return { ok: false, reason: 'NOT_FOUND' } as const;
+        const bill = mapBill(rawBill);
+        if (bill.sessionId !== input.sessionId) return { ok: false, reason: 'NOT_FOUND' } as const;
+        if (bill.status !== 'OPEN' && bill.status !== 'REQUESTED') {
+          return { ok: false, reason: 'BILL_NOT_OPEN' } as const;
+        }
+        if (bill.couponId && bill.couponId !== coupon.id) {
+          return { ok: false, reason: 'ALREADY_USED' } as const;
+        }
+
+        const subtotalPaisa = toPaisa(bill.subtotal);
+        if (!meetsMinimumBill(coupon, subtotalPaisa)) {
+          return { ok: false, reason: 'BELOW_MINIMUM' } as const;
+        }
+
+        // Claim the coupon with a predicate the database evaluates, so a second
+        // till tab holding the same code loses the race instead of double-spending.
+        const claim = await tx.coupon.updateMany({
+          where: {
+            id: coupon.id,
+            redeemedAt: null,
+            reversedAt: null,
+            isActive: true,
+            issuedToSessionId: input.sessionId,
+          },
+          data: { redeemedAt: input.now, redeemedOnBillId: input.billId, isActive: false },
+        });
+        if (claim.count !== 1) return { ok: false, reason: 'ALREADY_USED' } as const;
+
+        const discountPaisa = couponDiscountPaisa(coupon, subtotalPaisa);
+        const totals = computeBill({
+          subtotal: bill.subtotal,
+          vatPercent: bill.vatPercent,
+          serviceChargePercent: bill.serviceChargePercent,
+          discountAmount: fromPaisa(discountPaisa),
+        });
+        const updatedBill = await tx.bill.update({
+          where: { id: input.billId },
+          data: {
+            couponId: coupon.id,
+            discountAmount: totals.discountAmount,
+            vatAmount: totals.vatAmount,
+            serviceChargeAmount: totals.serviceChargeAmount,
+            total: totals.total,
+          },
+        });
+        const claimed = await tx.coupon.findUnique({ where: { id: coupon.id } });
+        return {
+          ok: true,
+          coupon: mapCoupon(claimed as RawCoupon),
+          bill: mapBill(updatedBill),
+          discountPaisa,
+        };
+      }),
+
+    reverseForBill: async (billId: string, now: Date) => {
+      const row = await this.client.coupon.findFirst({
+        where: { redeemedOnBillId: billId, reversedAt: null },
+      });
+      if (!row) return null;
+      const result = await this.client.coupon.updateMany({
+        where: { id: row.id, reversedAt: null },
+        data: { reversedAt: now, isActive: false },
+      });
+      if (result.count !== 1) return null;
+      const reversed = await this.client.coupon.findUnique({ where: { id: row.id } });
+      return reversed ? mapCoupon(reversed) : null;
+    },
+
+    issuedBetween: async (from: Date, to: Date) => this.issuedUsageIn(this.client, from, to),
+  };
+
+  /** Issued prizes in a window, and their worst-case value in paisa. */
+  private async issuedUsageIn(
+    client: PrismaClientLike,
+    from: Date,
+    to: Date,
+  ): Promise<{ count: number; paisa: number }> {
+    const rows = await client.coupon.findMany({
+      where: { issuedAt: { gte: from, lt: to } },
+      select: { maxDiscountAmount: true },
+    });
+    return {
+      count: rows.length,
+      paisa: rows.reduce((sum, row) => sum + toPaisa(money(row.maxDiscountAmount)), 0),
+    };
+  }
+
+  // ── analytics (step 6) ──────────────────────────────────────────────
+  // Every read is bounded by a closed time window; the service caps the window
+  // length before it ever reaches here, so these queries cannot walk the table.
+  readonly analyticsApi = {
+    ordersBetween: async (from: Date, to: Date) => {
+      const rows = await this.client.order.findMany({
+        where: { placedAt: { gte: from, lte: to } },
+        include: { items: { include: { addOns: true } } },
+        orderBy: { placedAt: 'asc' },
+      });
+      return rows.map((row) => mapOrder(row));
+    },
+    paymentsSettledBetween: async (from: Date, to: Date) =>
+      (
+        await this.client.payment.findMany({
+          where: { status: 'SUCCESS', paidAt: { gte: from, lte: to } },
+          orderBy: { paidAt: 'asc' },
+        })
+      ).map(mapPayment),
+    refundsProcessedBetween: async (from: Date, to: Date) =>
+      (
+        await this.client.refund.findMany({
+          where: { status: 'PROCESSED', processedAt: { gte: from, lte: to } },
+        })
+      ).map(mapRefund),
+    sessionsBetween: async (from: Date, to: Date) =>
+      this.client.tableSession.findMany({
+        where: { startedAt: { gte: from, lte: to } },
+        orderBy: { startedAt: 'asc' },
+      }),
+    reviewsBetween: async (from: Date, to: Date) =>
+      this.client.review.findMany({
+        where: { createdAt: { gte: from, lte: to } },
+        orderBy: { createdAt: 'asc' },
+      }),
+  };
+
+  readonly games = this.gamesApi;
+  readonly gameRooms = this.gameRoomsApi;
+  readonly gamePlayers = this.gamePlayersApi;
+  readonly gameMoves = this.gameMovesApi;
+  readonly coupons = this.couponsApi;
+  readonly analytics = this.analyticsApi;
+
   readonly reviews = this.reviewsApi;
   readonly reconciliation = this.reconciliationApi;
   readonly payments = this.paymentsApi;

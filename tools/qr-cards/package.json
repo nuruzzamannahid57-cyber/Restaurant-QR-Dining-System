@@ -1,0 +1,14 @@
+{
+  "name": "@qrdining/qr-cards",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Printable QR table cards (PDF) with menu QR, Wi-Fi QR and a plain-text short URL",
+  "type": "module",
+  "scripts": {
+    "build": "node generate.mjs"
+  },
+  "dependencies": {
+    "pdfkit": "0.15.2",
+    "qrcode": "1.5.4"
+  }
+}
