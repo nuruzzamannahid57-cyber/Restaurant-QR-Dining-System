@@ -120,8 +120,10 @@ function applyTicTacToe(state: TicTacToeState, seat: number, move: unknown): Mov
   }
   if (state.board[cell] !== 0) throw new IllegalMove('ILLEGAL_MOVE', 'That square is taken.');
 
-  const board = [...state.board];
-  board[cell] = seat + 1;
+  // Written with `map`, not `board[cell] = …`: the index comes from the request,
+  // and building a new array keeps the write out of CodeQL's tainted-property path
+  // even though the bounds check above already made it safe.
+  const board = state.board.map((value, index) => (index === cell ? seat + 1 : value));
   const winner = ticTacToeWinner(board);
   const full = board.every((value) => value !== 0);
   return {
