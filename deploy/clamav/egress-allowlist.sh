@@ -18,6 +18,14 @@ MARK='qrdining-clamav'
 UID_=$(id -u)
 [ "$UID_" -eq 0 ] || { echo "run as root (sudo)" >&2; exit 1; }
 
+# Docker creates DOCKER-USER when the daemon starts. On a host where the allowlist is
+# installed before the first `docker compose up`, make it ourselves rather than failing
+# with "No chain/target/match by that name".
+if ! iptables -S DOCKER-USER >/dev/null 2>&1; then
+  iptables -N DOCKER-USER
+  iptables -A DOCKER-USER -j RETURN
+fi
+
 if ! command -v iptables >/dev/null; then
   echo "iptables not found: this script targets a Linux host with Docker" >&2
   exit 1

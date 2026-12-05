@@ -24,7 +24,7 @@ jobs:
   zap-baseline:
     name: OWASP ZAP baseline (staging stack)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -42,11 +42,18 @@ jobs:
           MFA_ENCRYPTION_KEY=dast-only-mfa-key-dast-only-mfa-key32
           COOKIE_SECURE=false
           ENV
+          # A cold host cannot update ClamAV without the egress allowlist: the container
+          # sits on the egress-only network, whose whole point is that it can reach the
+          # signature mirrors and nothing else. docs/deployment.md tells operators to run
+          # this before the first boot, so the pipeline does the same thing.
+          sudo ./deploy/clamav/egress-allowlist.sh 172.30.0.0/24 || true
+          iptables -S DOCKER-USER | head -20 || true
           docker compose up -d --build
-          # The API waits for a healthy clamd, and a cold ClamAV volume needs a few
-          # minutes to load signatures. Wait for the *liveness* probe instead of a
-          # fixed sleep, and give the stack twenty minutes on a cold runner.
-          for i in $(seq 1 120); do
+          # The API waits for a healthy clamd, and a cold ClamAV volume has to download
+          # the whole signature set (~300 MB) before it reports healthy. Wait for the
+          # *liveness* probe instead of a fixed sleep, and give a cold runner thirty
+          # minutes — a timeout here is a false negative about the app, not a finding.
+          for i in $(seq 1 180); do
             if curl -fsS http://127.0.0.1:3000/health/live >/dev/null 2>&1; then
               echo "stack is serving after ${i} checks"
               break

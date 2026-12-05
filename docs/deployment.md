@@ -138,6 +138,11 @@ sudo ./deploy/clamav/egress-allowlist.sh 172.30.0.0/24 1.1.1.1
 iptables -S DOCKER-USER | grep qrdining-clamav
 ```
 
+**Run it before the first `docker compose up`.** The egress-only network has no route to
+the internet until these rules exist, so a fresh host that skips this step never finishes
+its first `freshclam` and the API (which waits for a healthy clamd) never starts. The DAST
+pipeline does exactly this for the same reason.
+
 That script resolves `database.clamav.net`, permits 443 to each address plus DNS,
 and drops everything else from the subnet (so a compromised clamd cannot be used as
 a proxy). It is idempotent, and it must be re-run when the mirrors rotate their
