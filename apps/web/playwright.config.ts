@@ -8,8 +8,18 @@ import { defineConfig, devices } from '@playwright/test';
  * mobile-first on purpose — the guest product *is* a phone screen, so it is tested
  * as one (Pixel 7 emulation, touch, no hover).
  *
- * Not wired into CI yet: the deployment step owns that, together with a seeded
- * database and the gateway sandbox keys (see README "What runs where").
+ * Not wired into CI yet. Two things are missing and only one of them was missing
+ * before: the *stack* now starts (below), but the suite has no fixture data — it
+ * drives a table token, a seating PIN and a menu that nothing creates in the
+ * in-memory driver, whose seed type carries users and settings only. That gap is
+ * `docs/launch-blockers.md` item 23, not a browser download.
+ *
+ * The server environment below is validated by the API at boot
+ * (`apps/api/src/config/env.schema.ts`), and three of these values used to fail
+ * that validation outright: a JWT value containing the placeholder fragment
+ * "secret", and an MFA key that did not decode to 32 bytes. Playwright then waited
+ * two minutes for `/health/live` and reported a timeout, which reads like a slow
+ * server rather than a rejected configuration.
  */
 export default defineConfig({
   testDir: './e2e',
@@ -79,8 +89,17 @@ export default defineConfig({
             NODE_ENV: 'test',
             PAYMENT_GATEWAY: 'mock',
             MOCK_GATEWAY_SECRET: 'mock-gateway-fixture-not-a-credential',
-            JWT_SECRET: 'e2e-only-jwt-secret-e2e-only-jwt-secret',
-            MFA_ENCRYPTION_KEY: 'e2e-only-mfa-key-e2e-only-mfa-key32',
+            /*
+             * Overridable so CI can inject freshly generated values (it already does
+             * this for the other jobs); the fallbacks are for a local run and are
+             * refused nowhere, so they must stay obviously worthless: a signing key
+             * that signs nothing but this one throwaway process, and 32 bytes of
+             * 0x00–0x1f as the TOTP encryption key.
+             */
+            JWT_SECRET:
+              process.env.JWT_SECRET ?? '9f3a1c7b2d5e8a41c6b0f4d9e2a75c38e1b6d0a4f92c7e53',
+            MFA_ENCRYPTION_KEY:
+              process.env.MFA_ENCRYPTION_KEY ?? 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=',
             COOKIE_SECURE: 'false',
           },
         },

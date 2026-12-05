@@ -143,7 +143,7 @@ says "budgeted and wired", not "verified".
 - Lighthouse has not executed (no browser in the build environment) — the workflow
   above is the verification, and it must be allowed to run before launch.
 - The interaction and reduced-motion specs in `apps/web/e2e/interactions.spec.ts` are
-  written but not executed here; Playwright as a CI gate is launch blocker #16.
+  written but not executed here; Playwright as a CI gate is launch blocker #23.
 - 60 fps is a design property of what shipped (transform/opacity, compositor-only) and
   has **not** been profiled on a real mid-range Android device. Profile before launch.
 
