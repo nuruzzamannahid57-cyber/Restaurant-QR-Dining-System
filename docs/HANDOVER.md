@@ -72,6 +72,9 @@ docker compose up --build
 | Waiter        | `waiter@bhojondine.local`  | from `SEED_WAITER_PASSWORD`, else generated and printed  |
 | Kitchen       | `kitchen@bhojondine.local` | from `SEED_KITCHEN_PASSWORD`, else generated and printed |
 
+The whole chain — seeding, the password rules that refuse a short numeric password, TOTP
+enrolment, and promoting a real person to admin — is [`seed-and-first-login.md`](seed-and-first-login.md).
+
 **Every staff sign-in requires TOTP.** The first login answers with `challengeId` +
 `mfaEnrolmentRequired: true`; `POST /auth/mfa/enroll` returns an `otpauth://` URI to scan,
 `POST /auth/mfa/confirm` returns ten single-use recovery codes. There is a 72-hour
