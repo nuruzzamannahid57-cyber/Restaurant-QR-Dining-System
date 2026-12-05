@@ -7,6 +7,11 @@
 # `CLAMAV_HOST=127.0.0.1` the API is already configured with, so no application code,
 # contract or test changes.
 #
+# The container runs as `node` from start to finish, clamd included. There is no root
+# process at runtime and no privilege drop in the entrypoint: a scanner that needs root to
+# start is a scanner that has to be trusted more than the thing it protects. One image,
+# one unprivileged user, two processes.
+#
 # Build and push this instead of the plain runtime image when deploying to Cloudflare:
 #   docker build -f infra/cloudflare/api/Dockerfile \
 #     --build-arg API_IMAGE=ghcr.io/<owner>/<repo>-api@sha256:<digest> \
@@ -18,14 +23,14 @@
 ARG API_IMAGE=ghcr.io/OWNER/REPO-api:latest
 FROM ${API_IMAGE}
 
-# root only long enough to install the scanner and hand the process back to `node`.
+# root only for the package install; the last USER in this file is `node`.
 USER root
 RUN apt-get update \
  && apt-get upgrade -y --no-install-recommends \
- && apt-get install -y --no-install-recommends clamav-daemon clamav-freshclam gosu \
+ && apt-get install -y --no-install-recommends clamav-daemon clamav-freshclam \
  && rm -rf /var/lib/apt/lists/* \
- && mkdir -p /var/lib/clamav /run/clamav \
- && chown -R clamav:clamav /var/lib/clamav /run/clamav
+ && mkdir -p /var/lib/clamav \
+ && chown -R node:node /var/lib/clamav
 
 COPY infra/cloudflare/api/clamd.conf /etc/clamav/clamd-cloudflare.conf
 COPY infra/cloudflare/api/freshclam.conf /etc/clamav/freshclam-cloudflare.conf
@@ -34,5 +39,10 @@ RUN chmod 0755 /usr/local/bin/qrdining-entrypoint.sh
 
 ENV CLAMAV_HOST=127.0.0.1 \
     CLAMAV_PORT=3310
+
+# Not root: the API's own user, running both processes. clamd's config has no `User`
+# directive because there is nothing to drop to — it starts as the same unprivileged user
+# the API runs as, with its database and socket in directories that user owns.
+USER node
 
 ENTRYPOINT ["/usr/local/bin/qrdining-entrypoint.sh"]

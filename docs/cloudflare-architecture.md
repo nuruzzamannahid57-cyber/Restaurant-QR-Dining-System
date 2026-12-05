@@ -262,7 +262,8 @@ Containers cannot address each other over TCP, and a Worker cannot accept raw TC
 
 **Decision.** clamd runs beside the API on `127.0.0.1:3310` in the same image
 (`infra/cloudflare/api/Dockerfile` + `entrypoint.sh`), listening on loopback only, with
-freshclam keeping signatures current.
+freshclam keeping signatures current. Both processes run as the image's own unprivileged
+`node` user: no root at runtime, no privilege drop to get wrong.
 
 **Rejected.** (a) Publishing clamd or wrapping it in a Worker: the first puts a scanner on the
 internet, the second needs a new HTTP client in the API — an application change this pass
