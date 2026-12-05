@@ -121,8 +121,11 @@ jobs:
           echo "value=$digest" >> "$GITHUB_OUTPUT"
           echo "Deploying ${REGISTRY}/${IMAGE}@${digest}"
 
+      # `npm ci` against the lockfile that ships with the Worker: the deploy tooling is
+      # pinned in the same way the application's is, so a run cannot pick a different
+      # wrangler or containers library than the one that was reviewed.
       - name: Install the Worker tooling
-        run: npm install --no-audit --no-fund --prefix infra/cloudflare/api
+        run: npm ci --prefix infra/cloudflare/api
 
       # The digest is the only thing that changes between deploys, so it is substituted
       # into a copy of the committed config rather than committed per release: the
@@ -130,11 +133,18 @@ jobs:
       - name: Render the API Worker config with the release digest
         env:
           DIGEST: ${{ steps.digest.outputs.value }}
+          # `true` only when the web tier is Vercel: then the API Worker needs a hostname
+          # (ADR CF-14) and a deploy that reverted `workers_dev` to false would silently
+          # take the site down. Left unset, the default deployment stays private.
+          API_PUBLIC: ${{ vars.CLOUDFLARE_API_PUBLIC }}
         run: |
           python3 - <<'PY'
           import os, pathlib
           source = pathlib.Path('infra/cloudflare/api/wrangler.jsonc').read_text()
           rendered = source.replace('REPLACE_WITH_RELEASE_DIGEST', os.environ['DIGEST'])
+          if os.environ.get('API_PUBLIC', '').strip().lower() == 'true':
+              assert '"workers_dev": false' in rendered, 'config shape changed; see ADR CF-14'
+              rendered = rendered.replace('"workers_dev": false', '"workers_dev": true')
           pathlib.Path('infra/cloudflare/api/wrangler.deploy.jsonc').write_text(rendered)
           PY
 
@@ -148,7 +158,10 @@ jobs:
       # The adapter and wrangler are deploy tooling, not application dependencies: they
       # are pinned here, installed without touching a manifest, and never part of the
       # lockfile a developer inherits. Bump them here, deliberately, as a visible diff.
+      # Skipped when the web tier is Vercel: there is no web Worker to build, and Vercel
+      # deploys the app from the branch (docs/vercel-architecture.md).
       - name: Build the web Worker
+        if: ${{ vars.CLOUDFLARE_WEB_TIER != 'vercel' }}
         working-directory: apps/web
         env:
           NEXT_TELEMETRY_DISABLED: '1'
@@ -158,6 +171,7 @@ jobs:
           npx opennextjs-cloudflare build
 
       - name: Deploy the web Worker
+        if: ${{ vars.CLOUDFLARE_WEB_TIER != 'vercel' }}
         working-directory: apps/web
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

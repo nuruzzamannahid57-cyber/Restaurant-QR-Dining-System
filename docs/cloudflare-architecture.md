@@ -200,7 +200,9 @@ reaches it through a `services` binding named `API`.
 
 **Rejected.** A `api.<domain>` hostname protected by the assertion alone: it would put the
 container's DoS surface on the public internet and make the HMAC the only barrier, where a
-binding makes it one of two.
+binding makes it one of two. **One deployment overrules this**: when the web tier is on
+Vercel ([`vercel-architecture.md`](vercel-architecture.md)) there is no binding to use, so
+the hostname comes back and the cost named in that rejection is paid deliberately — CF-14.
 
 **Consequence.** `/api/*` is intercepted before Next, so the app's `rewrites()` never runs on
 Cloudflare. That is why the interception logic lives in a tested module
@@ -357,6 +359,79 @@ Rollback: `wrangler rollback qrdining-web`, or re-run the workflow with the prev
 **Consequence.** The workflow is gated on `vars.CLOUDFLARE_DEPLOY_ENABLED`, so a fork cannot
 deploy with someone else's account and an unconfigured repository does not show a red check.
 
+### CF-13 — The container scheduling policy is deprecated, and migrating costs a guarantee
+
+`wrangler deploy --dry-run` reports it plainly: _"wrangler deploy detected deprecated scheduling
+in your configuration"_ for `ApiContainer`. The `Container` class this Worker uses sits on the
+`default` scheduling policy, which Cloudflare is retiring.
+
+It cannot be fixed by setting a flag. Per Cloudflare's migration guide, moving to the
+`durable_object` policy means a **replacement Container application**: a new Durable Object
+class written against the Durable Object Container API (not the `Container` class), port
+readiness, proxying and sleep timeouts rebuilt by hand, and the image published to
+Cloudflare's managed registry instead of GHCR. Two consequences matter more than the work:
+
+- **`max_instances` is not supported** on the new policy. The "exactly one container" property
+  that makes Socket.IO's in-process rooms sound (CF-8) stops being a deployment setting and
+  becomes something the Worker has to enforce.
+- **The instance size moves into code** (`ctx.container.start({ instance: 'standard-2' })`)
+  instead of `instance_type` in configuration — so a sizing change becomes a deploy, which is
+  fine, but one more thing that is no longer declarative.
+
+**Decision for this pass: ship on the `default` policy, with the warning tolerated and the
+migration written down.** The alternative — a half-migrated container whose Socket.IO
+behaviour nobody has tested — is worse than a deprecation notice. The migration is launch
+blocker #22 with the property it must preserve named in the same row.
+
+**Evidence.** The warning is reproduced by `wrangler deploy --dry-run` in
+`infra/cloudflare/api`; the bindings, variables and container reference all validate under it.
+
+### CF-14 — The API Worker gets a hostname when the web tier is not a Worker
+
+CF-2 says the API Worker has no public hostname: the web Worker reaches it through a service
+binding, so a request from the internet cannot arrive at all. That property is worth stating
+because it is the reason the container does not need its own network defences.
+
+It holds only while the web tier is a Worker. If the web tier is Vercel
+([`vercel-architecture.md`](vercel-architecture.md)), the service binding does not exist and
+Vercel needs an address to rewrite `/api/*` to — `https://qrdining-api.<account>.workers.dev`,
+or a route on a domain you control.
+
+**Decision.** Deploy the API Worker with `workers_dev: true` (or a route) for that shape only.
+The committed `wrangler.jsonc` keeps it `false`, so an ordinary Cloudflare deploy stays
+private, and the hybrid deploy renders a copy with the flag flipped — the same mechanism
+already used to substitute the release digest.
+
+**What is lost.** The network layer. Anyone can now send a request to that hostname, which
+means every defence has to be in the request itself.
+
+**What replaces it.** `EDGE_TRUST_MODE=required`, unchanged: the tier that fronts the browser
+signs the client address with `EDGE_ASSERTION_SECRET`, the API verifies the HMAC before any
+handler runs, and a request without a valid assertion is `403 UNTRUSTED_EDGE`. This was
+already the only thing making the peer's address trustworthy; on the binding path it had a
+second gate behind it, and on this path it does not. Two consequences:
+
+- **The secret is now the whole perimeter.** Rotate it like one
+  ([`key-rotation.md`](key-rotation.md)), keep it in two environment stores and nowhere else,
+  and treat any log line that prints it as an incident.
+- **The API host cannot be IP-allowlisted to Vercel.** Vercel's egress addresses are not a
+  small, publishable, stable set, so a WAF rule saying "only Vercel" would either break on the
+  next deploy or be a lie. The assertion is the gate. Edge rate limits are the flood defence
+  where they exist ([`../infra/cloudflare/waf/rules.md`](../infra/cloudflare/waf/rules.md)
+  §3a) — and on a `<account>.workers.dev` hostname they do not exist at all, because WAF
+  rules belong to a zone. On that hostname the app's own per-address limits are the entire
+  ceiling.
+
+**Cost, measured in failure modes.** `403 UNTRUSTED_EDGE` now has a likely cause that did not
+exist before — the Vercel project's secret and the Worker's secret disagreeing, or Vercel not
+forwarding the header — so the runbook entry in §9 is the first thing to read, not the last.
+
+**Also new: the first request after a sleep now has a timeout in front of it.** Vercel's
+external rewrites have a response-duration limit, and a cold container downloads clamd
+signatures before it answers. The existing `*/5 * * * *` keep-alive cron (§5, CF-7) is what
+keeps that window from being hit by a guest; it is now load-bearing for the hybrid, not just a
+warmth optimisation.
+
 ---
 
 ## 6. What survives a restart
@@ -421,15 +496,15 @@ R2). It is not free either: each of those changes a guarantee in this document.
 
 ## 9. Rollback and incident
 
-| Situation                                | First move                                                                                                                                                                        |
-| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A bad web deploy                         | `npx wrangler rollback qrdining-web` (keeps the previous version live)                                                                                                            |
-| A bad API deploy                         | re-run the deploy workflow with the previous `image_digest`                                                                                                                       |
-| The container is OOM-looping             | drop to `standard-1` only if clamd is out of the picture; otherwise raise the instance type and check the image scan                                                              |
-| Guests see `403 UNTRUSTED_EDGE`          | the two Workers disagree about `EDGE_ASSERTION_SECRET`, or the web Worker's secret was cleared. Set it on both, or flip the API to `optional` while you fix it — and flip it back |
-| Uploads are refused                      | clamd is not running: `wrangler tail qrdining-api` and look for `clamav:` lines from the entrypoint                                                                               |
-| Socket.IO reconnects in a loop           | the instance is sleeping mid-service: check the cron trigger exists (`wrangler triggers`)                                                                                         |
-| Everything is 500 and the cron is silent | `wrangler tail qrdining-api`, then the managed Postgres's connection count                                                                                                        |
+| Situation                                | First move                                                                                                                                                                                                                                            |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A bad web deploy                         | `npx wrangler rollback qrdining-web` (keeps the previous version live)                                                                                                                                                                                |
+| A bad API deploy                         | re-run the deploy workflow with the previous `image_digest`                                                                                                                                                                                           |
+| The container is OOM-looping             | drop to `standard-1` only if clamd is out of the picture; otherwise raise the instance type and check the image scan                                                                                                                                  |
+| Guests see `403 UNTRUSTED_EDGE`          | the two tiers disagree about `EDGE_ASSERTION_SECRET`, or the web tier's secret was cleared. Set it on both, or flip the API to `optional` while you fix it — and flip it back (hybrid: also check Vercel forwards the assertion header at all, CF-14) |
+| Uploads are refused                      | clamd is not running: `wrangler tail qrdining-api` and look for `clamav:` lines from the entrypoint                                                                                                                                                   |
+| Socket.IO reconnects in a loop           | the instance is sleeping mid-service: check the cron trigger exists (`wrangler triggers`)                                                                                                                                                             |
+| Everything is 500 and the cron is silent | `wrangler tail qrdining-api`, then the managed Postgres's connection count                                                                                                                                                                            |
 
 The compose runbook in [`oncall.md`](oncall.md) still applies to everything that is not
 Cloudflare-specific, because the failure modes inside the container are the same.
@@ -437,6 +512,20 @@ Cloudflare-specific, because the failure modes inside the container are the same
 ---
 
 ## 10. Verified, unverified, and the risks that remain
+
+**Verified by running the toolchain (2026-12-05, this checkout):**
+
+- `npx opennextjs-cloudflare build` in `apps/web` — the adapter builds this app, including
+  the nonce-CSP middleware, into `.open-next/worker.js`. The build that was only "assumed
+  possible" in earlier drafts now has a log line.
+- `wrangler deploy --dry-run` for the web Worker — 107 asset files, **5.55 MB total / 1.10 MB
+  gzip** upload, with `API` (service binding), `IMAGES`, `ASSETS` and both vars resolved.
+- `wrangler deploy --dry-run` for the API Worker — **55 KiB / 13.7 KiB gzip**, one Durable
+  Object binding, one container reference, and the six environment variables that matter
+  (`EDGE_TRUST_MODE=required` among them).
+- `wrangler whoami` — not authenticated, and `wrangler deploy --temporary` fails with
+  `fetch failed`: this sandbox has no route to Cloudflare's API and no credentials. **No live
+  deploy has happened**, and none can happen from here.
 
 **Verified in this repository (by a test or a script that runs in CI):**
 

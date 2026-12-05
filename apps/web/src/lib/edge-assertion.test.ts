@@ -1,11 +1,14 @@
 import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
+  clientIpSource,
   CLOUDFLARE_CLIENT_IP_HEADER,
   edgeAssertionForRequest,
   edgeAssertionPayload,
   EDGE_ASSERTION_HEADER,
+  platformClientIp,
   signEdgeAssertion,
+  VERCEL_CLIENT_IP_HEADER,
 } from './edge-assertion';
 
 const SECRET = 'edge-secret-edge-secret-edge-secret-32';
@@ -84,6 +87,54 @@ describe('edge assertion', () => {
     expect(
       await edgeAssertionForRequest(headers({ 'x-forwarded-for': '10.0.0.1' }), SECRET),
     ).toBeNull();
+  });
+
+  it('signs the left-most address Vercel reported when the deployment says it is Vercel', async () => {
+    const value = await edgeAssertionForRequest(
+      headers({ [VERCEL_CLIENT_IP_HEADER]: '198.51.100.7, 76.76.21.21' }),
+      SECRET,
+      undefined,
+      'vercel',
+    );
+    expect(value?.split('.').slice(2, -1).join('.')).toBe('198.51.100.7');
+  });
+
+  it('does not read Vercel header on the Cloudflare path, so a client cannot pick its address', async () => {
+    expect(
+      await edgeAssertionForRequest(
+        headers({ [VERCEL_CLIENT_IP_HEADER]: '198.51.100.7' }),
+        SECRET,
+        undefined,
+        'cloudflare',
+      ),
+    ).toBeNull();
+  });
+
+  it('does not read Cloudflare header on the Vercel path, for the same reason', async () => {
+    expect(
+      await edgeAssertionForRequest(
+        headers({ [CLOUDFLARE_CLIENT_IP_HEADER]: '198.51.100.7' }),
+        SECRET,
+        undefined,
+        'vercel',
+      ),
+    ).toBeNull();
+  });
+
+  it('defaults to the Cloudflare source and refuses an unrecognised value', () => {
+    expect(clientIpSource(undefined)).toBe('cloudflare');
+    expect(clientIpSource('cloudflare')).toBe('cloudflare');
+    expect(clientIpSource('vercel')).toBe('vercel');
+    // A misspelling must not silently become "trust Vercel's header": it falls back to
+    // the default, which reads a header Vercel never sets and therefore asserts nothing.
+    expect(clientIpSource('Vercel')).toBe('cloudflare');
+    expect(clientIpSource('')).toBe('cloudflare');
+  });
+
+  it('returns no address when the platform reported an empty value', () => {
+    expect(platformClientIp(headers({ [VERCEL_CLIENT_IP_HEADER]: ' , 10.0.0.1' }), 'vercel')).toBe(
+      null,
+    );
   });
 
   it('names the header the API reads', () => {
