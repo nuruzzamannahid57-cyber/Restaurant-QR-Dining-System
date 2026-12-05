@@ -74,14 +74,31 @@ export default function KitchenPage(): ReactNode {
           );
           const late = ageMinutes > 20;
           return (
-            <section className="card" key={ticket.id} aria-labelledby={`ticket-${ticket.id}`}>
+            <section
+              className="kds__ticket"
+              key={ticket.id}
+              data-urgent={late}
+              aria-labelledby={`ticket-${ticket.id}`}
+            >
               <div className="row row--between">
-                <h2 id={`ticket-${ticket.id}`} style={{ margin: 0 }}>
-                  #{ticket.orderNumber} · T{ticket.tableNumber}
+                <h2 id={`ticket-${ticket.id}`} className="kds__number" style={{ margin: 0 }}>
+                  #{ticket.orderNumber}
                 </h2>
+                <span className="label">
+                  {t('table.number')} {ticket.tableNumber}
+                </span>
                 <span className={`badge ${late ? 'badge--danger' : 'badge'}`}>
                   {ageMinutes} {t('menu.minutes')}
                 </span>
+              </div>
+              {/* The only motion on the kitchen screen: the age bar, which is the
+                  one thing an expediter must see without reading. */}
+              <div
+                className="kds__timer"
+                role="img"
+                aria-label={`${ageMinutes} ${t('menu.minutes')}`}
+              >
+                <span style={{ transform: `scaleX(${Math.min(1, ageMinutes / 30)})` }} />
               </div>
               <p className="small muted">
                 {t(`orders.status.${ticket.status}` as 'orders.status.PLACED')}

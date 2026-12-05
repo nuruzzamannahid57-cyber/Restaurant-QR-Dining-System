@@ -118,6 +118,54 @@ Prisma schema and the migration history disagree.
 
 ---
 
+## 4b. ClamAV: egress, updates and staleness
+
+The scanner is the one process in the stack that needs the internet, and it needs
+exactly one host: the signature mirrors. The compose file gives it **two networks**:
+
+| Network                                        | Direction                 | Used for                                 |
+| ---------------------------------------------- | ------------------------- | ---------------------------------------- |
+| `internal` (`172.29.0.0/24`, `internal: true`) | inbound from the API only | clamd on 3310 — every upload check       |
+| `clamav-egress` (`172.30.0.0/24`)              | **outbound only**         | freshclam fetching `database.clamav.net` |
+
+Neither network publishes a port, and nothing outside the stack can reach either; a
+container on `internal` alone could never update, which is why the second network
+exists. Docker cannot express "only these hosts", so the allowlist is enforced one
+layer down:
+
+```bash
+sudo ./deploy/clamav/egress-allowlist.sh 172.30.0.0/24 1.1.1.1
+iptables -S DOCKER-USER | grep qrdining-clamav
+```
+
+That script resolves `database.clamav.net`, permits 443 to each address plus DNS,
+and drops everything else from the subnet (so a compromised clamd cannot be used as
+a proxy). It is idempotent, and it must be re-run when the mirrors rotate their
+addresses — a weekly cron entry is the recommended cadence, alongside
+`iptables-save`.
+
+**Freshness is monitored, not assumed.** `deploy/clamav/signature-age.sh` writes
+`qrdining_clamav_signature_age_seconds` and `qrdining_clamav_signatures_present` as a
+node_exporter textfile (host cron every 15 minutes):
+
+```bash
+*/15 * * * * /usr/local/bin/signature-age.sh \
+  /var/lib/docker/volumes/qrdining_clamav-data/_data \
+  /var/lib/node_exporter/textfile/qrdining_clamav.prom
+```
+
+Alert `ClamavSignaturesStale` (> 48 h) pages, and `ClamavSignaturesAbsent` (< 3
+databases) pages sooner. The response is in
+[failure-drills.md](failure-drills.md#runbook-clamav-definitions-stale): re-resolve
+the mirrors, force `freshclam`, and if the venue's ISP blocks the mirrors, seed the
+volume from a verified copy.
+
+What a stale scanner does **not** break: ordering, billing, payment and the menu.
+Uploads fail closed, so a new photo is refused rather than published unscanned — the
+restaurant keeps serving, with yesterday's pictures.
+
+---
+
 ## 5. Backups, RPO/RTO, and restore
 
 | Item         | Target                                                                                                                                                          |

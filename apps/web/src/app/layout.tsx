@@ -2,6 +2,21 @@ import type { Metadata, Viewport } from 'next';
 import { cookies } from 'next/headers';
 import type { ReactNode } from 'react';
 import { I18nProvider, type Locale } from '@/lib/i18n';
+import { MotionProvider } from '@/components/motion-provider';
+
+/*
+ * Self-hosted type. Four families, all woff2, shipped from our own origin as part of
+ * the bundle — no fonts.googleapis.com, no CDN, so the CSP (`font-src 'self'`) is not
+ * a promise we have to trust a third party to keep. The Bangla pair is loaded from
+ * the same origin for the same reason, and `display: swap` comes from @fontsource.
+ */
+/* The `wght` builds carry the weight axis only — the optical-size and SOFT/`WONK`
+ * axes double the file for refinements nobody can see at 16 px. */
+import '@fontsource-variable/fraunces/wght.css';
+import '@fontsource-variable/public-sans/wght.css';
+import '@fontsource-variable/baloo-da-2/wght.css';
+import '@fontsource/hind-siliguri/400.css';
+import '@fontsource/hind-siliguri/600.css';
 import './globals.css';
 
 /**
@@ -30,8 +45,8 @@ export const viewport: Viewport = {
   initialScale: 1,
   viewportFit: 'cover',
   themeColor: [
-    { media: '(prefers-color-scheme: light)', color: '#fbfaf7' },
-    { media: '(prefers-color-scheme: dark)', color: '#14120f' },
+    { media: '(prefers-color-scheme: light)', color: '#f7f1e6' },
+    { media: '(prefers-color-scheme: dark)', color: '#14110d' },
   ],
 };
 
@@ -47,7 +62,9 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         <a className="skip-link" href="#main">
           {locale === 'bn' ? 'মূল অংশে যান' : 'Skip to content'}
         </a>
-        <I18nProvider initialLocale={locale}>{children}</I18nProvider>
+        <MotionProvider>
+          <I18nProvider initialLocale={locale}>{children}</I18nProvider>
+        </MotionProvider>
       </body>
     </html>
   );

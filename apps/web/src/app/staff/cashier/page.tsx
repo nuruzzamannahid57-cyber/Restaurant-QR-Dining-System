@@ -97,30 +97,33 @@ export default function CashierPage(): ReactNode {
         </div>
       )}
 
-      <div className="grid grid--two">
+      {/* The floor, as a plan: a cashier standing at the till reads a room, not a
+          list. Status is in the badge text as well as the colour, so the map is not
+          colour-only. */}
+      <div className="floor" role="group" aria-label={t('cashier.title')}>
         {(floor.data ?? []).map((table) => (
           <button
             key={table.id}
             type="button"
-            className="card"
+            className="floor__table"
+            data-status={table.status}
             style={{
               textAlign: 'start',
-              cursor: 'pointer',
-              borderColor: selected?.id === table.id ? 'var(--brand)' : undefined,
+              outline: selected?.id === table.id ? '2px solid var(--ember)' : undefined,
+              outlineOffset: 2,
             }}
             onClick={() => void loadBill(table)}
             aria-pressed={selected?.id === table.id}
+            aria-label={`${t('table.number')} ${table.number} · ${t(
+              STATUS_LABEL[table.status] as 'cashier.free',
+            )}`}
           >
-            <div className="row row--between">
-              <strong>
-                {t('table.number')} {table.number}
-              </strong>
-              <span
-                className={`badge ${table.status === 'BILL_REQUESTED' ? 'badge--warn' : table.status === 'FREE' ? '' : 'badge--ok'}`}
-              >
-                {t(STATUS_LABEL[table.status] as 'cashier.free')}
-              </span>
-            </div>
+            <span className="floor__number">{table.number}</span>
+            <span
+              className={`badge ${table.status === 'BILL_REQUESTED' ? 'badge--warn' : table.status === 'FREE' ? '' : 'badge--ok'}`}
+            >
+              {t(STATUS_LABEL[table.status] as 'cashier.free')}
+            </span>
           </button>
         ))}
       </div>

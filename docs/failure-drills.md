@@ -44,3 +44,27 @@ not an invariant.
    database (`SELECT now();`).
 3. Fix NTP, then restart the API — tokens issued under the skew are already
    rejected; staff log in again. Never extend a TTL to compensate.
+
+## Runbook: ClamAV definitions stale
+
+Symptom: `ClamavSignaturesStale` (age > 48 h) or `ClamavSignaturesAbsent`
+(`qrdining_clamav_signatures_present < 3`).
+
+What stays true: uploads still fail **closed** — a file the scanner cannot vet is
+refused, and ordering, billing and payment never touch the scanner. So this is a
+degradation of the _upload_ path and of detection quality, not an outage.
+
+1. Confirm the age:
+   `docker compose -f docker-compose.prod.yml exec clamav freshclam --version` and
+   `docker compose -f docker-compose.prod.yml logs --tail=100 clamav | grep -i freshclam`.
+2. The usual cause is egress, not ClamAV: the `clamav-egress` network plus the host
+   allowlist (`deploy/clamav/egress-allowlist.sh`) must permit
+   `database.clamav.net:443` and DNS. Mirrors rotate their addresses — re-run the
+   script to re-resolve, then `iptables -S DOCKER-USER | grep qrdining-clamav`.
+3. Force an update: `docker compose ... exec clamav freshclam --verbose`.
+4. If the mirrors are unreachable from the host at all (venue ISP filtering), fetch
+   the three `*.cvd` files from a known-good network, verify their signatures against
+   the ClamAV key, and copy them into the `clamav-data` volume, then restart clamav.
+5. When the age is back under an hour, the alert clears by itself. Record the window
+   in the ops log — a 48-hour gap means two days of uploads were refused with only a
+   page to show for it.

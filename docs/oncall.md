@@ -98,6 +98,17 @@ hand over explicitly.
 - Check `bill_emails.error`. Auth failures are usually a rotated mailbox password.
 - Guests can still get a printed bill; the e-bill retries with backoff and is never dropped.
 
+### ClamAV signatures stale
+
+`ClamavSignaturesStale` — the newest signature database is more than 48 hours old.
+
+- This is almost always egress: the `clamav-egress` network needs the mirrors on 443
+  plus DNS, and the host allowlist (`deploy/clamav/egress-allowlist.sh`) must be
+  re-run when the mirrors' addresses change.
+- Uploads still fail closed, so a stale scanner refuses images rather than accepting
+  unscanned ones — the menu keeps working with existing photos.
+- Full procedure: `docs/failure-drills.md#runbook-clamav-definitions-stale`.
+
 ### API down
 
 `ApiDown`

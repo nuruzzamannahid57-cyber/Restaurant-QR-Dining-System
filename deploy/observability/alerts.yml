@@ -145,6 +145,24 @@ groups:
         labels: { severity: page, control: 'B12' }
         annotations: { summary: 'TLS certificate expires in under 3 days' }
 
+      - alert: ClamavSignaturesStale
+        expr: qrdining_clamav_signature_age_seconds > 172800
+        for: 1h
+        labels: { severity: page, control: 'B7' }
+        annotations:
+          summary: 'ClamAV signatures are more than 48 hours old'
+          description: 'freshclam cannot reach the mirrors, or the egress allowlist has the wrong addresses. Uploads still fail closed, but detection is degrading.'
+          runbook: 'docs/oncall.md#clamav-signatures-stale'
+
+      - alert: ClamavSignaturesAbsent
+        expr: qrdining_clamav_signatures_present < 3
+        for: 30m
+        labels: { severity: page, control: 'B7' }
+        annotations:
+          summary: 'A ClamAV signature database is missing'
+          description: 'The freshclam first-run never completed; scan results are not trustworthy.'
+          runbook: 'docs/oncall.md#clamav-signatures-stale'
+
       - alert: BackupMissing
         expr: time() - qrdining_backup_last_success_seconds > 129600
         for: 1h

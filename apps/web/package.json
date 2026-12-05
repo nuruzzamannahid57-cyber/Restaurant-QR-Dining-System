@@ -15,6 +15,10 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@fontsource-variable/baloo-da-2": "^5.3.0",
+    "@fontsource-variable/fraunces": "^5.3.0",
+    "@fontsource-variable/public-sans": "^5.3.0",
+    "@fontsource/hind-siliguri": "^5.3.0",
     "@qrdining/shared": "0.1.0",
     "next": "15.5.29",
     "react": "19.2.0",

@@ -58,3 +58,77 @@ What _is_ verified in this repository:
 
 If a real run breaks a threshold, the fix belongs in the query or the payload — not
 in a longer timeout.
+
+---
+
+## Step 11 — the redesign, measured
+
+The redesign added a type system, a motion layer and four new interactive components
+(spice ladder, dish sheet, cooking scene/ETA ring, hold-to-call). It did **not** add an
+animation library: every effect is a `transform`, an opacity change or a
+`stroke-dashoffset` on one element, driven by the same timing tokens the CSS uses.
+That decision is the reason the numbers below moved by a few kilobytes rather than a
+few dozen.
+
+### JavaScript, gzipped, per route (built app, not estimates)
+
+Measured with `node scripts/check-bundle-size.mjs` against
+`apps/web/.next/app-build-manifest.json`: each route's own chunks **plus** every chunk
+the root layout loads, gzipped. That is the real first load.
+
+| Route                                       | gzip         | Budget | Headroom |
+| ------------------------------------------- | ------------ | ------ | -------- |
+| guest menu `/t/[token]/menu`                | **133.8 KB** | 200 KB | 66 KB    |
+| guest cart `/t/[token]/cart`                | 130.9 KB     | 190 KB | 59 KB    |
+| guest tracker / bill / pay / review / games | **147.5 KB** | 195 KB | 47 KB    |
+| staff (kitchen, waiter, cashier)            | 139.6 KB     | 230 KB | 90 KB    |
+| admin                                       | 145.1 KB     | 240 KB | 95 KB    |
+| shared first load (every route)             | 103 KB       | —      | —        |
+
+The share of that which is framework: 103 KB. The redesign's own code — the whole
+design system, the icon set, the motion helpers, the menu, the scene — is roughly
+30 KB gzipped, which is why the menu route sits 66 KB under its ceiling.
+
+### Fonts
+
+Four self-hosted families, woff2, `font-display: swap`, divided by `unicode-range` so a
+browser downloads only the ranges a page actually sets:
+
+|                                                                                             | woff2 on disk  | What a Latin-only page fetches | What a Bangla page adds      |
+| ------------------------------------------------------------------------------------------- | -------------- | ------------------------------ | ---------------------------- |
+| Fraunces (display) + Public Sans (text) + Baloo Da 2 (display BN) + Hind Siliguri (text BN) | 474.7 KB total | **~154 KB** (4 latin files)    | **~230 KB** of Bengal ranges |
+
+Two things this trades off honestly: (1) a first visit costs more bytes than a system
+font would, and it is a one-off — the files are immutable-hashed and cached for a year
+by Caddy; (2) a Bangla guest pays for two scripts. That is the price of the brief's
+"Bangla and English equally designed" requirement, and it is paid once per device
+rather than per screen. Only the weight axis is shipped (the `wght` builds): the
+optical-size and `SOFT` axes doubled the file for a refinement invisible at 16 px.
+
+### Core Web Vitals
+
+**Not measured in this environment.** Playwright and a Chrome binary cannot be
+installed here, so there is no Lighthouse number to report that would be honest. What
+exists instead:
+
+- `.github/workflows/web-performance.yml` runs the gzip budget on every push and pull
+  request (a hard failure), then Lighthouse CI against the built app with mobile
+  emulation, 1.6 Mbps / 150 ms / 4× CPU throttling, three runs, asserting
+  **LCP ≤ 2.5 s, CLS ≤ 0.02, TBT ≤ 200 ms, FCP ≤ 1.8 s** (`apps/web/lighthouserc.json`).
+- The design decisions that target those numbers: no web font blocking first paint
+  (`swap`), no layout-shifting media (every image and every illustration has an
+  intrinsic `aspect-ratio`), transform/opacity-only animation, one entrance animation
+  per screen, lazy chunks for the dish sheet and the games, and a CSS-only grain
+  instead of an image.
+
+The gate is only a gate once it has run green once on CI; until then this document
+says "budgeted and wired", not "verified".
+
+### What is unverified
+
+- Lighthouse has not executed (no browser in the build environment) — the workflow
+  above is the verification, and it must be allowed to run before launch.
+- The interaction and reduced-motion specs in `apps/web/e2e/interactions.spec.ts` are
+  written but not executed here; Playwright as a CI gate is launch blocker #16.
+- 60 fps is a design property of what shipped (transform/opacity, compositor-only) and
+  has **not** been profiled on a real mid-range Android device. Profile before launch.

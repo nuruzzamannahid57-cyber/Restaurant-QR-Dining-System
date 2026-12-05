@@ -1,0 +1,80 @@
+# The performance gate.
+#
+# Two independent gates, both of which fail the build:
+#   1. bundle-size — gzip kilobytes per route, measured from the built app (cheap, exact)
+#   2. Lighthouse — LCP <= 2.5 s, CLS <= 0.02, TBT <= 200 ms, emulated mid-range Android
+#      on a 1.6 Mbps link, three runs, median
+#
+# It runs on every change to the web app rather than only on main, because a
+# regression that reaches main has already reached a guest.
+name: web performance
+
+on:
+  push:
+    branches: ['**']
+    paths: ['apps/web/**', 'scripts/check-bundle-size.mjs', '.github/workflows/web-performance.yml']
+  pull_request:
+    paths: ['apps/web/**', 'scripts/check-bundle-size.mjs', '.github/workflows/web-performance.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-perf-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  budgets:
+    name: bundle budgets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run build --workspace @qrdining/web
+      - name: gzip budget per route (fails on regression)
+        run: node scripts/check-bundle-size.mjs
+
+  lighthouse:
+    name: lighthouse (mobile, 4G)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    needs: budgets
+    env:
+      # The app refuses to boot without a database URL; the pages exercised here render
+      # their shell before any query, and failures are visible in the report.
+      DATABASE_URL: postgresql://qrdining_app@127.0.0.1:5432/postgres
+      CLAMAV_HOST: 127.0.0.1
+      TRUSTED_PROXY_CIDRS: 127.0.0.1/32
+      NODE_ENV: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run build --workspace @qrdining/web
+      - name: start web
+        run: |
+          (cd apps/web && npx next start -p 3000 -H 127.0.0.1 > /tmp/next.log 2>&1 &)
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3000/healthz > /dev/null; then echo "up"; exit 0; fi
+            sleep 2
+          done
+          echo "web did not start"; tail -50 /tmp/next.log; exit 1
+      - name: lighthouse ci
+        run: npx --yes @lhci/cli@0.14.x autorun --config=apps/web/lighthouserc.json
+      - name: upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lighthouse-report
+          path: |
+            .lighthouseci
+            /tmp/next.log
+          retention-days: 7

@@ -32,3 +32,8 @@ close it.
 
 An item may be _accepted_ rather than closed — but only in writing, by the owner, with
 the residual risk named. That is how this list stays honest.
+
+> **Step 11 addition to #16:** `apps/web/e2e/interactions.spec.ts` (spice ladder,
+> add-to-cart, tracker, hold-to-call, split bill, payment confirmation, reduced-motion,
+> staff density) is written against the seeded stack and has never been executed. It is
+> part of this blocker, not a passing test.

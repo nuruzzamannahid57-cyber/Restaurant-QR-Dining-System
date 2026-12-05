@@ -106,9 +106,21 @@ services:
     <<: *hardening
     environment:
       CLAMAV_NO_MILTERD: 'true'
+      # freshclam is the only thing in the stack that needs the internet, and it
+      # needs exactly one thing from it: the signature mirrors.
+      FRESHCLAM_CHECKS: '4'
     volumes:
       - clamav-data:/var/lib/clamav
-    networks: [internal]
+    # Two networks, deliberately asymmetric:
+    #   internal      — the API reaches clamd here; nothing on this network egresses.
+    #   clamav-egress — outbound only, for freshclam. No ports are published on
+    #                   either, so there is no inbound route from anywhere.
+    # Docker cannot restrict egress to specific hosts, so the allowlist lives one
+    # layer down: deploy/clamav/egress-allowlist.sh installs DOCKER-USER rules that
+    # permit the ClamAV mirrors on 443 and drop everything else from this subnet.
+    networks:
+      internal:
+      clamav-egress:
     healthcheck:
       test: ['CMD-SHELL', 'clamdcheck.sh']
       interval: 30s
@@ -191,6 +203,12 @@ networks:
     ipam:
       config:
         - subnet: 172.29.0.0/24
+  # Not `internal`: freshclam must reach the mirrors. Nothing else joins it, no
+  # ports are published, and the host firewall narrows egress to the allowlist.
+  clamav-egress:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
 
 volumes:
   db-data:

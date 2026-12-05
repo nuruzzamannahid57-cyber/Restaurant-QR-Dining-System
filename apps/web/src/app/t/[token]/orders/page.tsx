@@ -5,6 +5,8 @@ import { useParams } from 'next/navigation';
 import { useCallback, useState } from 'react';
 import type { ReactNode } from 'react';
 import { GuestFrame } from '@/components/guest-frame';
+import { HoldButton } from '@/components/tracker';
+import { CookingScene, EtaRing } from '@/components/tracker';
 import { api, describeError } from '@/lib/api';
 import { useGuest } from '@/lib/guest';
 import { usePolledResource } from '@/lib/hooks';
@@ -97,6 +99,8 @@ export default function OrdersPage(): ReactNode {
               </span>
             </div>
 
+            {/* The progress rail stays for screen readers and for the case where the
+                illustration fails to paint; the scene is the glanceable version. */}
             <div className="progress" aria-hidden="true">
               {STEPS.map((step, stepIndex) => (
                 <span
@@ -112,11 +116,12 @@ export default function OrdersPage(): ReactNode {
               ))}
             </div>
 
-            {minutesLeft !== null && order.status !== 'SERVED' && order.status !== 'CANCELLED' && (
-              <p className="small muted">
-                {t('orders.readyIn')} {minutesLeft} {t('menu.minutes')}
-              </p>
-            )}
+            <CookingScene status={order.status} />
+            <EtaRing
+              minutesLeft={minutesLeft}
+              totalMinutes={Math.max(order.estimatedMinutes ?? 25, 1)}
+              done={order.status === 'READY' || order.status === 'SERVED'}
+            />
 
             <ul style={{ listStyle: 'none', padding: 0, margin: '0.5rem 0' }}>
               {order.items.map((item) => (
@@ -145,14 +150,13 @@ export default function OrdersPage(): ReactNode {
           {liveCall ? (
             <p className="badge badge--ok">{t('orders.waiterSent')}</p>
           ) : (
-            <button
-              type="button"
-              className="btn btn--secondary btn--block"
-              onClick={callWaiter}
+            <HoldButton
+              label={t('orders.waiter')}
+              waitingLabel={t('orders.waiterSent')}
+              blockedLabel={callState === 'sending' ? t('common.loading') : undefined}
               disabled={callState === 'sending'}
-            >
-              {callState === 'sending' ? t('common.loading') : t('orders.waiter')}
-            </button>
+              onCommit={callWaiter}
+            />
           )}
           {callState === 'sent' && <p className="small muted">{t('orders.waiterSent')}</p>}
           {callError && <p className="error small">{callError}</p>}
