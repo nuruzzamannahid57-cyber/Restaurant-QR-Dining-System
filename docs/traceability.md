@@ -16,7 +16,7 @@ schedule, and records the result).
 | Lockout with exponential backoff                    | A    | `auth-lockout` cases in `auth-login.e2e-spec.ts`, `lockout.service.spec.ts` |
 | Refresh rotation + replay detection                 | A    | `auth-session.e2e-spec.ts`, `TOKEN-01`                                      |
 | Access token TTL 10 min, staff token memory-only    | A    | `auth-session.e2e-spec.ts`, `apps/web/src/lib/staff.tsx` unit tests         |
-| Guest token stripped from the URL after first paint | A    | Playwright `security.spec.ts` (CI job `e2e-web`)                            |
+| Guest token stripped from the URL after first paint | A    | Playwright `security.spec.ts` — written, **never executed** (blocker #23)   |
 | Step-up token for money movement                    | A    | `admin.e2e-spec.ts`, `staff-bill.e2e-spec.ts`                               |
 
 ## Authorization
@@ -58,7 +58,7 @@ schedule, and records the result).
 | --------------------------------------------------- | ---- | ------------------------------------------------------------------------------ |
 | API security headers incl. CSP `default-src 'none'` | A    | `http-surface.e2e-spec.ts` HTTP-02                                             |
 | HSTS on in production                               | A    | HARDEN-10, `http-surface`                                                      |
-| Web CSP with nonce + `strict-dynamic`               | A    | Playwright `security.spec.ts`                                                  |
+| Web CSP with nonce + `strict-dynamic`               | A    | Playwright `security.spec.ts` — written, **never executed** (blocker #23)      |
 | Body and time limits at the edge                    | M    | `deploy/caddy/Caddyfile` review + `curl` in `docs/deployment.md §11`           |
 | Trusted proxy CIDR matches the edge                 | A/M  | HARDEN-04 (required in prod); exact value is a **manual** check on each deploy |
 | TLS 1.2+, certificate renewal                       | M    | `CertificateExpiringSoon` alert; `curl -I` check in §11                        |

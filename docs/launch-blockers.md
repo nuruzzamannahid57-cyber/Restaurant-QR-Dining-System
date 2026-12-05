@@ -28,6 +28,7 @@ close it.
 | 20  | **Image-transformation cost accepted** (ADR CF-4) or the pre-generated-variant follow-up scheduled              | Owner                              | Written approval of the per-transformation bill, or the follow-up on the roadmap                         | ☐ not done |
 | 21  | **DAST job reaches a healthy stack**: it has never produced a ZAP report (fails in "Build and start the stack") | Technical owner                    | A run whose ZAP step executes and whose artifact contains `baseline.json`; the gate then means something | ☐ not done |
 | 22  | **Container scheduling policy migrated off the deprecated `default` policy** (ADR CF-13)                        | Technical owner                    | A replacement Container on the `durable_object` policy, with the one-instance rule enforced in code      | ☐ not done |
+| 23  | **Playwright e2e suite has no fixture data**: no table token, PIN or menu exists in the memory driver           | Technical owner                    | `npm run test:e2e:web -- --project=chromium` green, then the same command as a `ci.yml` job              | ☐ not done |
 
 ## How this list is used
 
@@ -49,7 +50,7 @@ lead to reproduce, and the signed report a person writes is what closes the item
 An item may be _accepted_ rather than closed — but only in writing, by the owner, with
 the residual risk named. That is how this list stays honest.
 
-> **Step 11 addition to #16:** `apps/web/e2e/interactions.spec.ts` (spice ladder,
+> **Step 11 addition, now under #23:** `apps/web/e2e/interactions.spec.ts` (spice ladder,
 > add-to-cart, tracker, hold-to-call, split bill, payment confirmation, reduced-motion,
-> staff density) is written against the seeded stack and has never been executed. It is
-> part of this blocker, not a passing test.
+> staff density) is written against a seeded stack and has never been executed. It is part of
+> #23, not of the Cloudflare rollout — and not a passing test.

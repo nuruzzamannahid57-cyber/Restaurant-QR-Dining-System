@@ -312,11 +312,21 @@ an SBOM, signs image + SBOM with cosign (keyless, OIDC), and attaches the SBOM t
 the release. `deploy.yml` deploys that digest only after every CI job for the same
 commit is green, and only from a GitHub Environment with required reviewers.
 
-**Playwright is not a CI job yet.** The specs (`apps/web/e2e/`) need a running API
-with a seeded table and downloaded browsers; the browsers cannot be fetched in the
-build sandbox this was written in, so the job was removed rather than left red.
-Running them locally is one command (`npm run test:e2e:web`, see the README); making
-that a blocking gate is tracked in `docs/launch-blockers.md` item 16.
+**Playwright is still not a CI job — but for one reason now, not two.** The API's server
+environment used to name values its own validator refuses: a `JWT_SECRET` containing the
+placeholder fragment `secret`, and an `MFA_ENCRYPTION_KEY` that did not decode to 32 bytes
+(`apps/api/src/config/env.schema.ts`). The API therefore exited at boot, and Playwright
+reported the consequence as a two-minute timeout on `/health/live` — a configuration
+refusal wearing the costume of a slow server. Those values now boot, verified by starting
+the built API with them: `/health/live` and `/health/ready` answer `200`.
+
+What remains is data, not tooling. The specs drive table token `e2e-table-token`, seating
+PIN `246810` and a menu with a biryani in it; nothing creates those. `MemoryDbSeed` carries
+users and settings only, so against the running stack `GET /t/e2e-table-token` answers
+`TABLE_TOKEN_INVALID` — the first assertion in the suite, before a browser has done
+anything. Chromium is downloadable on a GitHub runner, so that was never the obstacle in
+CI; it is only an obstacle in the sandbox this repository was prepared in. Tracked as
+`docs/launch-blockers.md` item 23.
 
 All third-party actions are pinned to a full commit SHA (`dependabot` proposes the
 bumps). A tag is mutable; a SHA is not.
