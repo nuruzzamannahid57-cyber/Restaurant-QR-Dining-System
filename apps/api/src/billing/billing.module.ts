@@ -1,7 +1,11 @@
 import { Module } from '@nestjs/common';
 import { AuditModule } from '../audit/audit.module';
 import { FloorModule } from '../floor/floor.module';
-import { GuestBillingController, StaffBillingController } from './billing.controller';
+import {
+  GuestBillingController,
+  StaffBillingController,
+  StaffTableBillController,
+} from './billing.controller';
 import { EbillAdminController } from './ebill.admin.controller';
 import { EbillController } from './ebill.controller';
 import { EbillDispatcher } from './ebill.dispatcher';
@@ -14,6 +18,7 @@ import { BillingService } from './billing.service';
   controllers: [
     GuestBillingController,
     StaffBillingController,
+    StaffTableBillController,
     EbillController,
     EbillAdminController,
   ],

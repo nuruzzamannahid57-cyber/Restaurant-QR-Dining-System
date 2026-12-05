@@ -79,6 +79,10 @@ export class RateLimitGuard implements CanActivate {
     const submittedEmail = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : null;
     const cookieValue =
       request.cookies?.[REFRESH_COOKIE_SECURE] ?? request.cookies?.[REFRESH_COOKIE_INSECURE];
+    const tableSessionHeader = request.headers['x-table-session'];
+    const tableSession = Array.isArray(tableSessionHeader)
+      ? tableSessionHeader[0]
+      : tableSessionHeader;
     const deviceIdHeader = request.headers['x-device-id'];
     const deviceId = Array.isArray(deviceIdHeader) ? deviceIdHeader[0] : deviceIdHeader;
 
@@ -89,6 +93,10 @@ export class RateLimitGuard implements CanActivate {
       sessionKey: cookieValue
         ? createHash('sha256').update(cookieValue).digest('base64url').slice(0, 22)
         : null,
+      tableSessionKey:
+        typeof tableSession === 'string' && tableSession.length > 0
+          ? createHash('sha256').update(tableSession).digest('base64url').slice(0, 22)
+          : null,
       deviceId: typeof deviceId === 'string' && DEVICE_ID.test(deviceId) ? deviceId : null,
       tableId: typeof request.params?.tableId === 'string' ? request.params.tableId : null,
     };

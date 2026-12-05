@@ -815,51 +815,59 @@ components:
 
     GameRoom:
       type: object
-      required: [id, code, gameCode, status, players]
+      required: [id, code, gameCode, status, players, state]
       properties:
         id: { type: string, format: uuid }
-        code: { type: string, pattern: '^[A-Z0-9]{6}$' }
+        code: { type: string, pattern: '^[A-Z2-9]{6}$' }
         gameCode: { type: string, enum: [TICTACTOE, TRIVIA, RPS, MEMORY] }
+        game:
+          type: object
+          properties:
+            code: { type: string }
+            nameEn: { type: string }
+            nameBn: { type: string }
         status: { type: string, enum: [OPEN, IN_PROGRESS, FINISHED, CLOSED] }
-        hostTableNumber: { type: integer }
+        hostTableId: { type: string, format: uuid }
+        yourSeat: { type: [integer, "null"], description: 0 or 1, null when reading a room you are not in. }
         players:
           type: array
           items:
             type: object
             properties:
-              tableNumber: { type: integer }
+              seat: { type: integer }
+              tableId: { type: string, format: uuid }
+              tableNumber: { type: [integer, "null"] }
               score: { type: integer }
               result: { type: string, enum: [NONE, WIN, LOSS, DRAW] }
-        state: { type: [object, "null"], description: Server-authoritative; mirrors the socket payload. }
-        createdAt: { type: string, format: date-time }
-
-    GameMoveInput:
-      type: object
-      additionalProperties: false
-      required: [roomCode, moveType]
-      properties:
-        roomCode: { type: string, pattern: '^[A-Z0-9]{6}$' }
-        moveType: { type: string, enum: [PLACE, ANSWER, THROW, FLIP, REACTION] }
-        payload:
+        state:
           type: object
-          description: 'Game-specific, validated server-side (e.g. {"cell": 4}).'
-          additionalProperties: false
-          properties:
-            cell: { type: integer, minimum: 0, maximum: 8 }
-            choice: { type: string, enum: [ROCK, PAPER, SCISSORS] }
-            answerIndex: { type: integer, minimum: 0, maximum: 3 }
-            cardIndex: { type: integer, minimum: 0, maximum: 15 }
-            emoji: { type: string, enum: ["👍", "😂", "🔥", "😮", "😢"] }
+          description: |
+            Server-authoritative and seat-filtered. Tic-tac-toe exposes the board;
+            rock-paper-scissors hides the opponent's pick until both have chosen;
+            trivia exposes `questionId` (the text is returned as `question`) but
+            never the answer key; memory exposes only flipped and matched cards.
+        question:
+          type: [object, "null"]
+          description: Present on TRIVIA rooms — prompt and options in English and Bangla.
+        winnerTableId: { type: [string, "null"], format: uuid }
+        createdAt: { type: string, format: date-time }
+        startedAt: { type: [string, "null"], format: date-time }
+        endedAt: { type: [string, "null"], format: date-time }
+
+    GameReaction:
+      type: string
+      description: The complete preset list. Any other value is refused.
+      enum: ["👏", "🔥", "😮", "😂", "🎉", "😭"]
 
     LeaderboardEntry:
       type: object
-      required: [rank, tableNumber, points]
+      required: [rank, tableId, wins, games]
       properties:
         rank: { type: integer }
-        tableNumber: { type: integer }
-        points: { type: integer }
-        wins: { type: integer }
-        prizeCouponCode: { type: [string, "null"] }
+        tableId: { type: string, format: uuid }
+        tableNumber: { type: [integer, "null"] }
+        wins: { type: integer, description: Rooms this table finished first in, today. }
+        games: { type: integer, description: Rooms this table played, today. }
 
     FloorTable:
       type: object
@@ -933,6 +941,10 @@ components:
         wifiSecurity: { type: string, enum: [WPA, WPA2, WPA3, OPEN] }
         wifiHidden: { type: boolean }
         gamesEnabled: { type: boolean }
+        gamePrizesEnabled: { type: boolean }
+        gamePrizeWinsPerDay: { type: integer, minimum: 0, maximum: 10 }
+        gamePrizeDiscountType: { type: string, enum: [PERCENT, FLAT] }
+        gamePrizeDiscountValue: { $ref: '#/components/schemas/Money' }
         reviewsAutoPublish: { type: boolean, description: 'false means every review waits for moderation' }
         sessionTtlMinutes: { type: integer, minimum: 30, maximum: 1440 }
         bookingAutoReleaseMinutes: { type: integer, minimum: 1, maximum: 180 }
@@ -971,6 +983,14 @@ components:
         billEmailRetentionDays: { type: integer, minimum: 30, maximum: 3650 }
         prepWindowDays: { type: integer, minimum: 1, maximum: 90 }
         updatedAt: { type: string, format: date-time }
+
+    AnalyticsRange:
+      type: object
+      required: [from, to, days]
+      properties:
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+        days: { type: integer, maximum: 366 }
 
     AnalyticsSummary:
       type: object
@@ -1869,6 +1889,195 @@ paths:
       x-roles: [guest]
       x-rate-limit: { burst: 60, window: 1m, scope: session }
 
+  /bills/coupon:
+    post:
+      operationId: applyPrizeCoupon
+      tags: [Billing]
+      summary: Apply a prize coupon to the current bill
+      description: |-
+        Redeems a game-night prize against **this visit's** open bill. The discount is
+        computed on the server in integer paisa from the coupon's own snapshot — a
+        percentage of the subtotal, then the coupon's hard cap, then the subtotal
+        itself. A coupon is bound to the winning `TableSession`, so a code from
+        another table, another visit, or an already-used or reversed coupon is
+        refused. Only one coupon may be applied to a bill.
+        Audited as `bill.coupon.redeemed`; the coupon flips to inactive in the same
+        serialised step, so two tabs cannot both apply it.
+      security: [{ guestCookie: [] }, { guestSessionToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code:
+                  type: string
+                  pattern: '^[A-Za-z0-9-]{4,24}$'
+                  example: GIFT-7K3M-9XQZ
+      responses:
+        '200':
+          description: Coupon applied; the bill is returned with the new totals
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [bill, coupon]
+                properties:
+                  bill: { $ref: '#/components/schemas/Bill' }
+                  coupon:
+                    type: object
+                    required: [id, code, titleEn, titleBn, discountAmount]
+                    properties:
+                      id: { type: string, format: uuid }
+                      code: { type: string }
+                      titleEn: { type: string }
+                      titleBn: { type: string, nullable: true }
+                      discountAmount: { $ref: '#/components/schemas/Money' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: Already used, expired, or the bill is no longer open (`COUPON_ALREADY_USED`, `COUPON_EXPIRED`, `BILL_NOT_OPEN`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '422':
+          description: The bill has not reached the coupon's minimum (`COUPON_MIN_BILL_NOT_MET`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [guest]
+      x-rate-limit: { burst: 8, window: 5m, scope: ip }
+      x-audit: bill.coupon.redeemed
+      x-events: [bill.coupon_redeemed, bill.updated]
+
+  /staff/bills/{id}/coupon:
+    post:
+      operationId: applyPrizeCouponAtTill
+      tags: [Billing]
+      summary: Cashier applies a prize code the guest read out
+      description: |-
+        The same redemption as `/bills/coupon`, for the till, on the bill the guest
+        names. Refused if the coupon belongs to a different visit. Requires a
+        `DISCOUNT` step-up token and is audited against the staff account.
+      security: [{ staffCookie: [] }]
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/StepUpToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code: { type: string, pattern: '^[A-Za-z0-9-]{4,24}$' }
+      responses:
+        '200':
+          description: Coupon applied
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  bill: { $ref: '#/components/schemas/Bill' }
+                  coupon: { type: object }
+        '403':
+          description: Step-up missing or the coupon is another visit's (`COUPON_NOT_YOURS`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: Already used, expired, or the bill is closed
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [CASHIER, ADMIN]
+      x-step-up: DISCOUNT
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
+      x-audit: bill.coupon.redeemed
+
+  /staff/tables/{id}/bill:
+    get:
+      operationId: getTableBill
+      tags: [Billing]
+      summary: The open bill of a table's current visit, with its payments
+      description: |-
+        The cashier console works table-first — "table 4 has asked for the bill" — and
+        needs the payments attached to confirm a cash payment, because the payment id
+        is otherwise only known to the guest's phone. Read-only; a table with no open
+        visit answers `SESSION_INVALID`.
+      security: [{ staffCookie: [] }]
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+      responses:
+        '200':
+          description: The bill and its payment attempts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [bill, payments]
+                properties:
+                  bill: { $ref: '#/components/schemas/Bill' }
+                  payments:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        method: { type: string }
+                        status: { type: string }
+                        amount: { $ref: '#/components/schemas/Money' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: The table has no open visit (`SESSION_INVALID`) or nothing has been ordered (`BILL_EMPTY`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [CASHIER, ADMIN]
+      x-rate-limit: { burst: 120, window: 1m, scope: account }
+
+  /admin/prizes/budget:
+    get:
+      operationId: getPrizeBudget
+      tags: [Admin]
+      summary: Today's prize budget usage
+      description: |-
+        Coupons issued since local midnight, and their worst-case value (each
+        coupon counted at its own maximum discount, so the meter can never
+        under-report exposure). The admin console warns at
+        `gamePrizeBudgetAlertPercent`; the games service also emits
+        `prize.budget_alert` to the staff room at that threshold.
+      security: [{ staffCookie: [] }]
+      responses:
+        '200':
+          description: Budget and usage
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [budget, used, alertPercent]
+                properties:
+                  budget:
+                    type: object
+                    properties:
+                      maxCount: { type: integer }
+                      maxValue: { $ref: '#/components/schemas/Money' }
+                  used:
+                    type: object
+                    properties:
+                      count: { type: integer }
+                      value: { $ref: '#/components/schemas/Money' }
+                  alertPercent: { type: integer, minimum: 1, maximum: 100 }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 60, window: 1m, scope: account }
+
   /bills/{id}/request:
     post:
       operationId: requestBill
@@ -2430,7 +2639,12 @@ paths:
     get:
       operationId: listGames
       tags: [Games]
-      summary: Enabled game catalogue
+      summary: Enabled game catalogue and the two global switches
+      description: |
+        `enabled` is the restaurant-wide switch (`settings.gamesEnabled`) and
+        `prizesEnabled` the coupon switch. Both are reported even when false, so
+        the lobby can explain why there is nothing to play rather than showing an
+        empty list.
       security: []
       responses:
         '200':
@@ -2439,34 +2653,85 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [enabled, prizesEnabled, data]
                 properties:
                   enabled: { type: boolean }
+                  prizesEnabled: { type: boolean }
                   data:
                     type: array
                     items:
                       type: object
+                      required: [code, name, minPlayers, maxPlayers, isActive]
                       properties:
-                        code: { type: string, enum: [TICTACTOE, TRIVIA, RPS, MEMERY] }
+                        code: { type: string, enum: [TICTACTOE, TRIVIA, RPS, MEMORY] }
                         name: { $ref: '#/components/schemas/Localized' }
+                        description: { $ref: '#/components/schemas/Localized' }
                         minPlayers: { type: integer }
                         maxPlayers: { type: integer }
+                        isActive: { type: boolean }
         '4XX': { $ref: '#/components/responses/Problem' }
       x-roles: [public]
       x-rate-limit:
-        burst: 30
+        burst: 120
         window: 1m
         scope: ip
-        venue: { scope: session, burst: 120, window: 1m }
+
+  /games/leaderboard:
+    get:
+      operationId: gamesLeaderboard
+      tags: [Games]
+      summary: Daily leaderboard (business time, UTC+6)
+      parameters:
+        - name: date
+          in: query
+          required: false
+          schema: { type: string, format: date }
+          description: Defaults to today in venue time. Malformed dates are refused, never defaulted.
+      responses:
+        '200':
+          description: Leaderboard
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  date: { type: string, format: date }
+                  entries: { type: array, items: { $ref: '#/components/schemas/LeaderboardEntry' } }
+        '422':
+          description: Malformed date
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [public]
+      x-rate-limit: { burst: 60, window: 1m, scope: ip }
 
   /games/rooms:
+    get:
+      operationId: myGameRooms
+      tags: [Games]
+      summary: Rooms this table is hosting
+      security: [{ guestCookie: [] }, { guestSessionToken: [] }]
+      responses:
+        '200':
+          description: Rooms
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/GameRoom' } }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [guest]
+      x-rate-limit: { burst: 60, window: 1m, scope: table_session }
+
     post:
       operationId: createGameRoom
       tags: [Games]
       summary: Open a room for this table
-      description: Maximum 3 concurrent rooms per table; idle rooms are swept. Guests need an active session.
+      description: |
+        Maximum 3 concurrent rooms per table; a room is OPEN until the second
+        table joins and becomes IN_PROGRESS then. Guests need an active session.
       security: [{ guestCookie: [] }, { guestSessionToken: [] }]
-      parameters:
-        - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: true
         content:
@@ -2484,30 +2749,34 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/GameRoom' }
         '403':
-          description: Games disabled or session inactive
+          description: Games disabled globally, or this game switched off (`GAMES_DISABLED`, `GAME_DISABLED`)
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
-        '409':
-          description: Too many open rooms
+        '429':
+          description: Too many open rooms (`GAME_ROOM_LIMIT`)
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
       x-roles: [guest]
-      x-rate-limit: { burst: 5, window: 10m, scope: session }
+      x-rate-limit: { burst: 10, window: 1m, scope: table_session }
       x-events: [game.room_updated, games.lobby_updated]
 
   /games/rooms/{code}:
     get:
       operationId: getGameRoom
       tags: [Games]
-      summary: Room state
+      summary: Room state, as this table may see it
+      description: |
+        Only a table that is in the room may read it; a valid code is not
+        authorisation. Hidden information (an opponent's pick, the trivia answer
+        key, unflipped cards) never appears in `state`.
       security: [{ guestCookie: [] }, { guestSessionToken: [] }]
       parameters:
         - name: code
           in: path
           required: true
-          schema: { type: string, pattern: '^[A-Z0-9]{6}$' }
+          schema: { type: string, pattern: '^[A-Z2-9]{6}$' }
       responses:
         '200':
           description: Room
@@ -2516,93 +2785,205 @@ paths:
               schema: { $ref: '#/components/schemas/GameRoom' }
         '404': { $ref: '#/components/responses/NotFound' }
       x-roles: [guest]
-      x-rate-limit: { burst: 60, window: 1m, scope: session }
+      x-rate-limit: { burst: 120, window: 1m, scope: table_session }
 
   /games/rooms/{code}/join:
     post:
       operationId: joinGameRoom
       tags: [Games]
-      summary: Join a room by code
+      summary: Join a room with its code
       security: [{ guestCookie: [] }, { guestSessionToken: [] }]
       parameters:
         - name: code
           in: path
           required: true
-          schema: { type: string, pattern: '^[A-Z0-9]{6}$' }
-        - $ref: '#/components/parameters/CsrfToken'
+          schema: { type: string, pattern: '^[A-Z2-9]{6}$' }
       responses:
         '200':
-          description: Joined
+          description: Joined; the room now has both seats
           content:
             application/json:
               schema: { $ref: '#/components/schemas/GameRoom' }
         '409':
-          description: Room full, finished or closed
+          description: Room full (`GAME_ROOM_FULL`), already closed (`GAME_ROOM_CLOSED`) or your own room (`GAME_SELF_JOIN`)
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
       x-roles: [guest]
-      x-rate-limit: { burst: 10, window: 10m, scope: session }
-      x-events: [game.room_updated]
+      x-rate-limit: { burst: 20, window: 1m, scope: table_session }
+
+  /games/rooms/{code}/reactions:
+    post:
+      operationId: reactToGameRoom
+      tags: [Games]
+      summary: Send a preset reaction
+      description: |
+        There is no free-text chat in a game room. The body must be one of the
+        six preset reactions; anything else is `GAME_REACTION_INVALID`. The event
+        is fanned out as `game.reaction` to the room.
+      security: [{ guestCookie: [] }, { guestSessionToken: [] }]
+      parameters:
+        - name: code
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[A-Z2-9]{6}$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reaction]
+              properties:
+                reaction: { $ref: '#/components/schemas/GameReaction' }
+      responses:
+        '202':
+          description: Accepted and broadcast
+        '422':
+          description: Not a preset reaction
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [guest]
+      x-rate-limit: { burst: 10, window: 10s, scope: table_session }
+      x-events: [game.reaction]
 
   /games/moves:
     post:
       operationId: submitGameMove
       tags: [Games]
-      summary: Submit a move over REST (socket preferred)
+      summary: Submit a move (server-authoritative)
       description: |
-        Identical validation to the socket path, for clients that lost the connection. The server owns the state: turn order, legality and win conditions are checked here, and an illegal move is rejected without mutating the room. Per-socket/REST limits apply (1 move / 500 ms, 60 / minute).
+        The server owns turn order, legality and win conditions. A move that is
+        out of turn or illegal is refused and **nothing is persisted**; the
+        stored state and the move counter are unchanged. One move per table per
+        500 ms, and 60 per minute.
       security: [{ guestCookie: [] }, { guestSessionToken: [] }]
-      parameters:
-        - $ref: '#/components/parameters/CsrfToken'
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/GameMoveInput' }
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code, move]
+              properties:
+                code: { type: string, pattern: '^[A-Z2-9]{6}$' }
+                move:
+                  type: object
+                  description: |
+                    Per game: tic-tac-toe `{cell: 0–8}`; rock-paper-scissors
+                    `{choice: ROCK|PAPER|SCISSORS}`; trivia `{answer: 0–3}`;
+                    memory `{card: 0–15}`.
+                  oneOf:
+                    - type: object
+                      additionalProperties: false
+                      required: [cell]
+                      properties: { cell: { type: integer, minimum: 0, maximum: 8 } }
+                    - type: object
+                      additionalProperties: false
+                      required: [choice]
+                      properties: { choice: { type: string, enum: [ROCK, PAPER, SCISSORS] } }
+                    - type: object
+                      additionalProperties: false
+                      required: [answer]
+                      properties: { answer: { type: integer, minimum: 0, maximum: 3 } }
+                    - type: object
+                      additionalProperties: false
+                      required: [card]
+                      properties: { card: { type: integer, minimum: 0, maximum: 15 } }
       responses:
         '200':
-          description: Accepted; returns the authoritative room state
+          description: Move applied; the room view reflects the new state
           content:
             application/json:
               schema: { $ref: '#/components/schemas/GameRoom' }
         '409':
-          description: Not your turn / illegal move / room not in progress
+          description: Out of turn (`GAME_NOT_YOUR_TURN`) or room not in play (`GAME_ROOM_CLOSED`)
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
-        '429': { $ref: '#/components/responses/RateLimited' }
+        '422':
+          description: Illegal move (`GAME_ILLEGAL_MOVE`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '403':
+          description: Not a player in that room (`GAME_NOT_PLAYER`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
       x-roles: [guest]
-      x-rate-limit: { burst: 2, window: 1s, scope: session }
+      x-rate-limit: { burst: 60, window: 1m, scope: table_session }
       x-events: [game.move, game.room_updated, game.finished]
 
-  /games/leaderboard:
+  /admin/games:
     get:
-      operationId: getLeaderboard
-      tags: [Games]
-      summary: Daily leaderboard
-      security: []
-      parameters:
-        - name: date
-          in: query
-          schema: { type: string, format: date }
+      operationId: adminListGames
+      tags: [Admin — games]
+      summary: The whole catalogue, including switched-off games
       responses:
         '200':
-          description: Top tables for the day
+          description: Games
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  date: { type: string, format: date }
-                  data: { type: array, items: { $ref: '#/components/schemas/LeaderboardEntry' } }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        code: { type: string, enum: [TICTACTOE, TRIVIA, RPS, MEMORY] }
+                        name: { $ref: '#/components/schemas/Localized' }
+                        minPlayers: { type: integer }
+                        maxPlayers: { type: integer }
+                        isActive: { type: boolean }
+                        sortOrder: { type: integer }
         '4XX': { $ref: '#/components/responses/Problem' }
-      x-roles: [public]
-      x-rate-limit:
-        burst: 30
-        window: 1m
-        scope: ip
-        venue: { scope: session, burst: 120, window: 1m }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 60, window: 1m, scope: account }
+
+  /admin/games/{code}/toggle:
+    post:
+      operationId: adminToggleGame
+      tags: [Admin — games]
+      summary: Switch one game on or off
+      description: Audited as `games.toggled`; broadcasts `games.lobby_updated`. Existing rooms are not deleted, they simply cannot be created or moved in while the game is off.
+      parameters:
+        - name: code
+          in: path
+          required: true
+          schema: { type: string, enum: [TICTACTOE, TRIVIA, RPS, MEMORY] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [isActive]
+              properties: { isActive: { type: boolean } }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  item:
+                    type: object
+                    properties:
+                      code: { type: string }
+                      isActive: { type: boolean }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
+      x-audit: games.toggled
+      x-events: [games.lobby_updated]
 
   # ───────────────────────────── Floor ─────────────────────────────
   /staff/floor:
@@ -3611,6 +3992,131 @@ paths:
                 type: object
                 properties:
                   data: { type: array, items: { $ref: '#/components/schemas/PeakHour' } }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
+
+  /admin/analytics/payment-methods:
+    get:
+      operationId: analyticsPaymentMethods
+      tags: [Admin — analytics]
+      summary: Payment-method split with each method's share
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: true
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Methods
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  range: { $ref: '#/components/schemas/AnalyticsRange' }
+                  methods:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        method: { type: string, enum: [CASH, CARD, BKASH, NAGAD, SSLCOMMERZ, AAMARPAY] }
+                        payments: { type: integer }
+                        amount: { $ref: '#/components/schemas/Money' }
+                        share: { type: string, pattern: '^\\d+\\.\\d{2}$', description: 'Percent of settled value, 2 dp, integer basis points underneath.' }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
+
+  /admin/analytics/table-turnover:
+    get:
+      operationId: analyticsTableTurnover
+      tags: [Admin — analytics]
+      summary: Sessions per table and average seating time
+      description: Duration is `closedAt − startedAt`; a still-open session counts up to now.
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: true
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Turnover
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  range: { $ref: '#/components/schemas/AnalyticsRange' }
+                  overall:
+                    type: object
+                    properties:
+                      sessions: { type: integer }
+                      tables: { type: integer }
+                      averageMinutes: { type: integer }
+                      sessionsPerTable: { type: string }
+                  tables:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        tableId: { type: string, format: uuid }
+                        tableNumber: { type: [integer, "null"] }
+                        sessions: { type: integer }
+                        averageMinutes: { type: integer }
+        '4XX': { $ref: '#/components/responses/Problem' }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
+
+  /admin/analytics/ratings:
+    get:
+      operationId: analyticsRatings
+      tags: [Admin — analytics]
+      summary: Rating average, distribution and per-type breakdown
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: true
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Ratings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  range: { $ref: '#/components/schemas/AnalyticsRange' }
+                  average: { type: string, pattern: '^\\d+\\.\\d{2}$' }
+                  count: { type: integer }
+                  distribution:
+                    type: object
+                    properties:
+                      '1': { type: integer }
+                      '2': { type: integer }
+                      '3': { type: integer }
+                      '4': { type: integer }
+                      '5': { type: integer }
+                  byType:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        type: { type: string, enum: [DISH, STAFF, RESTAURANT] }
+                        count: { type: integer }
+                        average: { type: string }
         '4XX': { $ref: '#/components/responses/Problem' }
       x-roles: [ADMIN]
       x-rate-limit: { burst: 30, window: 1m, scope: account }

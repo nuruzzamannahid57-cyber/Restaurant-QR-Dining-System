@@ -90,6 +90,19 @@ export interface SettingsRow {
   wifiSecurity: string;
   wifiHidden: boolean;
   gamesEnabled: boolean;
+  gamePrizesEnabled: boolean;
+  gamePrizeWinsPerDay: number;
+  gamePrizeDiscountType: 'PERCENT' | 'FLAT';
+  /** A decimal money string: the coupon's value, in the same shape as every other amount. */
+  gamePrizeDiscountValue: string;
+  /** A coupon is only redeemable once the bill's subtotal reaches this. */
+  gamePrizeMinBillAmount: string;
+  /** Hard ceiling on one coupon's discount, in taka. */
+  gamePrizeMaxDiscountAmount: string;
+  /** Restaurant-wide daily prize budget: how many, and how much value. */
+  gamePrizeDailyBudgetCount: number;
+  gamePrizeDailyBudgetAmount: string;
+  gamePrizeBudgetAlertPercent: number;
   reviewsAutoPublish: boolean;
   sessionTtlMinutes: number;
   bookingAutoReleaseMinutes: number;

@@ -40,7 +40,15 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
       - name: Tests
-        run: npm run test -w @qrdining/api -- --coverage
+        run: |
+          set +e
+          npm run test -w @qrdining/api -- --coverage > /tmp/api-tests.log 2>&1
+          status=$?
+          if [ $status -ne 0 ]; then
+            grep -E "●|✕|Expected|Received|thrown|Exceeded" /tmp/api-tests.log | head -30 \
+              | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
+          fi
+          exit $status
       - name: Upload coverage
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -86,6 +94,41 @@ jobs:
           CLAMAV_HOST: 127.0.0.1
           CLAMAV_PORT: '3310'
         run: npm run test -w @qrdining/api -- --testPathPattern uploads-clamav
+
+  web:
+    name: web · typecheck, unit, production build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build -w @qrdining/shared
+      # Vite transforms TypeScript with esbuild, whose installer is a postinstall
+      # script — skipped above, on purpose, for every other dependency. Rebuilding
+      # that one package is narrower than running arbitrary install scripts.
+      - run: npm rebuild esbuild
+      - name: Typecheck
+        run: npm run typecheck -w @qrdining/web
+      - name: Unit and component tests
+        # The log of a failing step is not always retrievable from the API, so the
+        # last lines are echoed as annotations: they are, and stay, reviewable.
+        run: |
+          set +e
+          npm run test -w @qrdining/web > /tmp/web-tests.log 2>&1
+          status=$?
+          if [ $status -ne 0 ]; then
+            tail -40 /tmp/web-tests.log | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
+          fi
+          exit $status
+      # `next build` runs the production CSP path, which is where a nonce that
+      # accidentally needs 'unsafe-inline' would fail to compile its own scripts.
+      - name: Production build
+        run: npm run build -w @qrdining/web
 
   database:
     name: migrations · seed (PostgreSQL 16)

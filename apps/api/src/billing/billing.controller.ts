@@ -116,6 +116,25 @@ export class StaffBillingController {
   }
 }
 
+/**
+ * Cashier-first bill lookup: by table, because that is how the floor is described
+ * ("table 4 wants to pay"), not by an opaque bill id nobody has written down.
+ */
+@Controller('staff/tables')
+@Roles('CASHIER', 'ADMIN')
+export class StaffTableBillController {
+  constructor(private readonly billing: BillingService) {}
+
+  @Get(':id/bill')
+  @RateLimit({
+    name: 'staff.table_bill',
+    primary: { scope: 'account', burst: 120, windowSeconds: 60 },
+  })
+  async bill(@Param('id', new ParseUUIDPipe()) id: string) {
+    return this.billing.forTable(id);
+  }
+}
+
 function actorOf(request: RequestWithUser): AdminActor {
   return { id: request.user!.id, role: request.user!.role };
 }

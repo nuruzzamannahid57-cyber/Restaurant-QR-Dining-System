@@ -22,6 +22,19 @@ import {
   ReviewCreateData,
   ReviewRow,
 } from './billing.types';
+import {
+  CouponCreateData,
+  CouponRow,
+  GameCreateData,
+  GameMoveCreateData,
+  GameMoveRow,
+  GamePlayerCreateData,
+  GamePlayerRow,
+  GameRoomCreateData,
+  GameRoomRow,
+  GameRow,
+} from './games.types';
+import type { CouponRedeemOutcome, PrizeIssueInput, PrizeIssueOutcome } from './prize.types';
 
 export interface UserListQuery {
   role?: StaffRole;
@@ -79,7 +92,6 @@ import {
   WaiterCallRow,
 } from './step4.types';
 import type { BillRow, PaymentRow, ProcessedWebhookRow } from './billing.types';
-
 export type BillCreateData = Omit<BillRow, 'id' | 'createdAt' | 'updatedAt'>;
 export type BillUpdateData = Partial<
   Pick<
@@ -481,6 +493,83 @@ export interface Db {
     /** Delivery looks the file up by its storage key, which is what the URL carries. */
     byStorageKey(storageKey: string): Promise<UploadRow | null>;
     update(id: string, patch: Partial<Omit<UploadRow, 'id' | 'createdAt'>>): Promise<UploadRow>;
+  };
+
+  // ── games (step 6) ──────────────────────────────────────────────────
+  games: {
+    list(): Promise<GameRow[]>;
+    byCode(code: string): Promise<GameRow | null>;
+    create(data: GameCreateData): Promise<GameRow>;
+    update(id: string, patch: Partial<Omit<GameRow, 'id' | 'code'>>): Promise<GameRow>;
+  };
+
+  gameRooms: {
+    create(data: GameRoomCreateData): Promise<GameRoomRow>;
+    byCode(code: string): Promise<GameRoomRow | null>;
+    byId(id: string): Promise<GameRoomRow | null>;
+    /** OPEN + IN_PROGRESS rooms a table is hosting, for the per-table cap. */
+    countActiveByTable(tableId: string): Promise<number>;
+    listByTable(tableId: string, limit: number): Promise<GameRoomRow[]>;
+    update(id: string, patch: Partial<Omit<GameRoomRow, 'id' | 'createdAt'>>): Promise<GameRoomRow>;
+    /** Rooms nobody has touched since `before`, so they can be swept closed. */
+    listStale(before: Date, limit: number): Promise<GameRoomRow[]>;
+    listFinishedBetween(from: Date, to: Date): Promise<GameRoomRow[]>;
+  };
+
+  gamePlayers: {
+    create(data: GamePlayerCreateData): Promise<GamePlayerRow>;
+    byRoomAndTable(roomId: string, tableId: string): Promise<GamePlayerRow | null>;
+    listByRoom(roomId: string): Promise<GamePlayerRow[]>;
+    listByRooms(roomIds: readonly string[]): Promise<GamePlayerRow[]>;
+    update(
+      id: string,
+      patch: Partial<Omit<GamePlayerRow, 'id' | 'roomId' | 'tableId'>>,
+    ): Promise<GamePlayerRow>;
+  };
+
+  gameMoves: {
+    create(data: GameMoveCreateData): Promise<GameMoveRow>;
+    listByRoom(roomId: string): Promise<GameMoveRow[]>;
+    countByRoom(roomId: string): Promise<number>;
+  };
+
+  coupons: {
+    create(data: CouponCreateData): Promise<CouponRow>;
+    byCode(code: string): Promise<CouponRow | null>;
+    listByTable(tableId: string): Promise<CouponRow[]>;
+    countIssuedToTableSince(tableId: string, since: Date): Promise<number>;
+    /**
+     * Issue a room's prize as one serialised unit of work.
+     *
+     * Every rule that must hold under concurrency lives here rather than in the
+     * service: a second payout for the same room is a `DUPLICATE`, and the day's
+     * budget is measured and consumed inside the same critical section, so two
+     * finished rooms can never spend the last coupon twice (D-44).
+     */
+    issuePrize(input: PrizeIssueInput): Promise<PrizeIssueOutcome>;
+    /** Redeem a coupon against an OPEN bill of its own session, exactly once. */
+    redeemOnBill(input: {
+      code: string;
+      billId: string;
+      sessionId: string;
+      now: Date;
+    }): Promise<CouponRedeemOutcome>;
+    /** Void the coupon a refunded bill consumed; it is never reusable afterwards. */
+    reverseForBill(billId: string, now: Date): Promise<CouponRow | null>;
+    /** Prizes issued in a window — the admin budget meter. */
+    issuedBetween(from: Date, to: Date): Promise<{ count: number; paisa: number }>;
+  };
+
+  // ── analytics (step 6) ──────────────────────────────────────────────
+  analytics: {
+    /** Orders created inside the window, with their items — the order/revenue source. */
+    ordersBetween(from: Date, to: Date): Promise<OrderWithItems[]>;
+    /** Payments that reached SUCCESS inside the window, any gateway. */
+    paymentsSettledBetween(from: Date, to: Date): Promise<PaymentRow[]>;
+    /** Refunds that finished processing inside the window, so revenue can be netted. */
+    refundsProcessedBetween(from: Date, to: Date): Promise<RefundRow[]>;
+    sessionsBetween(from: Date, to: Date): Promise<SessionRow[]>;
+    reviewsBetween(from: Date, to: Date): Promise<ReviewRow[]>;
   };
 
   audit: {

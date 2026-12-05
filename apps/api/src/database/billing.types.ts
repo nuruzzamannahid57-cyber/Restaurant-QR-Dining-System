@@ -19,6 +19,8 @@ export interface BillRow {
   discountApprovedById: string | null;
   discountSecondApproverId: string | null;
   total: string;
+  /** The prize coupon applied to this bill, if any. */
+  couponId: string | null;
   amountPaid: string;
   requestedAt: Date | null;
   paidAt: Date | null;
