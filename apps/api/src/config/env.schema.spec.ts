@@ -53,6 +53,10 @@ function productionEnv(overrides: Record<string, string | undefined> = {}): Node
     MOCK_GATEWAY_SECRET: undefined,
     PAYMENT_GATEWAY: 'sslcommerz',
     SSLCOMMERZ_SANDBOX: 'false',
+    // Production refuses to boot without a scanner host and a trusted-proxy list
+    // (HARDEN-04/05); both are part of a complete production environment.
+    CLAMAV_HOST: 'clamav',
+    TRUSTED_PROXY_CIDRS: '172.28.0.0/24',
     ...SSLCOMMERZ_CREDENTIALS,
     ...overrides,
   });

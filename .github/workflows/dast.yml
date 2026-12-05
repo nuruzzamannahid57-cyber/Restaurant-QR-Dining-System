@@ -1,0 +1,80 @@
+name: DAST
+
+# OWASP ZAP baseline against a real stack.
+#
+# The stack under test is the same compose file production uses, with the mock
+# gateway and seeded data: the point is to exercise the real middleware, headers,
+# cookie flags and routing, not a mock server that agrees with the tests.
+
+on:
+  pull_request:
+    paths:
+      - 'apps/web/**'
+      - 'apps/api/src/**'
+      - 'deploy/**'
+      - '.github/workflows/dast.yml'
+  schedule:
+    - cron: '0 4 * * 2' # Tuesdays 04:00 UTC, against the current main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  zap-baseline:
+    name: OWASP ZAP baseline (staging stack)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Build and start the stack
+        run: |
+          cp .env.example .env
+          cat >> .env <<'ENV'
+          NODE_ENV=development
+          PERSISTENCE=memory
+          PAYMENT_GATEWAY=mock
+          MOCK_GATEWAY_SECRET=4f8b2c9d1e6a7b30c5d9e2f7a1b4c806d3e7f2a9b5c1d8e4
+          JWT_SECRET=dast-only-jwt-secret-dast-only-jwt-secret
+          MFA_ENCRYPTION_KEY=dast-only-mfa-key-dast-only-mfa-key32
+          COOKIE_SECURE=false
+          ENV
+          docker compose up -d --build
+          # Wait for the API and the web tier to answer before scanning.
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3000/healthz >/dev/null 2>&1; then break; fi
+            sleep 5
+          done
+          curl -fsS http://127.0.0.1:3000/healthz
+
+      # Baseline = passive + spider. Active scanning of a payment flow needs a
+      # written authorisation and a maintenance window; that belongs to the external
+      # penetration test (docs/launch-blockers.md), not to a pull request.
+      - name: ZAP baseline scan
+        run: |
+          mkdir -p zap-report
+          docker run --network host --rm \
+            -v "$PWD/zap-report:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zap-stable:2.15.0 \
+            zap-baseline.py -t http://127.0.0.1:3000 -r baseline.html -w baseline.md \
+              -J baseline.json -I -m 5 || true
+          # ZAP exits non-zero on warnings; the gate is the rule set below, not its
+          # default severity threshold.
+          test -s zap-report/baseline.json
+
+      - name: Fail on high-risk findings
+        run: node scripts/dast-gate.mjs zap-report/baseline.json
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: zap-baseline
+          path: zap-report/
+          retention-days: 30
+
+      - name: Stack logs on failure
+        if: failure()
+        run: docker compose logs --tail=200

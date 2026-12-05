@@ -1,0 +1,171 @@
+# Alert rules.
+#
+# Every rule names the control it protects and the document that explains the
+# response (docs/oncall.md). Metrics come from three places: postgres_exporter
+# custom queries over the application's own audit/queue tables, node_exporter, and
+# blackbox probes against the public endpoints.
+groups:
+  - name: authentication
+    rules:
+      - alert: FailedLoginSpike
+        expr: sum(qrdining_audit_events_total{action="auth.login_failed"}) > 20
+        for: 5m
+        labels: { severity: page, control: 'D-11' }
+        annotations:
+          summary: 'More than 20 failed logins in 15 minutes'
+          description: 'Either a credential-stuffing run or a staff member locked out mid-service. Check the source addresses in the audit log before unlocking anyone.'
+          runbook: 'docs/oncall.md#failed-login-spike'
+
+      - alert: AccountLockouts
+        expr: increase(qrdining_audit_events_total{action="auth.account_locked"}[15m]) > 0
+        for: 1m
+        labels: { severity: ticket, control: 'D-11' }
+        annotations:
+          summary: 'A staff account locked out'
+          runbook: 'docs/oncall.md#account-lockout'
+
+      - alert: RefreshTokenReuse
+        expr: increase(qrdining_audit_events_total{action="auth.refresh_reuse_detected"}[15m]) > 0
+        for: 1m
+        labels: { severity: page, control: 'D-10' }
+        annotations:
+          summary: 'A refresh token was replayed — the session family was revoked'
+          runbook: 'docs/oncall.md#token-replay'
+
+  - name: payments
+    rules:
+      - alert: WebhookSignatureFailures
+        expr: increase(qrdining_audit_events_total{action="deny"}[15m]) > 5
+        for: 5m
+        labels: { severity: page, control: 'B5' }
+        annotations:
+          summary: 'Repeated denied requests — forged webhook or probing'
+          runbook: 'docs/oncall.md#webhook-forgery'
+
+      - alert: PaymentGatewayErrors
+        expr: qrdining_payments_failed_24h > 20
+        for: 15m
+        labels: { severity: page, control: 'B5' }
+        annotations:
+          summary: 'More than 20 failed payments in 24 hours'
+          runbook: 'docs/oncall.md#gateway-errors'
+
+      - alert: PaymentsStuckPending
+        expr: qrdining_payments_pending > 10
+        for: 20m
+        labels: { severity: ticket, control: 'B5' }
+        annotations:
+          summary: 'Payments have been PENDING for more than 20 minutes'
+          description: 'Usually the gateway callback path or the webhook secret. Guests are waiting at the table.'
+
+      - alert: ReconciliationMismatch
+        expr: qrdining_reconciliation_mismatches_3d > 0
+        for: 5m
+        labels: { severity: page, control: 'D-38' }
+        annotations:
+          summary: 'Reconciliation found a mismatch in the last three days'
+          runbook: 'docs/oncall.md#reconciliation-mismatch'
+
+      - alert: ReconciliationMissing
+        expr: time() - qrdining_reconciliation_last_finished_seconds > 172800
+        for: 1h
+        labels: { severity: page, control: 'D-38' }
+        annotations:
+          summary: 'No reconciliation run has completed in 48 hours'
+          description: 'Either the daily job is not scheduled or the settlement report was never downloaded and placed in SETTLEMENT_REPORT_DIR.'
+
+      - alert: VelocityAlertRaised
+        expr: increase(qrdining_audit_events_total{action="payment.velocity_alert"}[30m]) > 0
+        for: 1m
+        labels: { severity: ticket, control: 'D-38' }
+        annotations:
+          summary: 'Room-level payment velocity ceiling crossed'
+
+  - name: mail
+    rules:
+      - alert: EbillQueueBacklog
+        expr: qrdining_ebill_queue_backlog > 5
+        for: 15m
+        labels: { severity: ticket, control: 'D-39' }
+        annotations:
+          summary: 'E-bills queued more than 15 minutes ago'
+          runbook: 'docs/oncall.md#ebill-backlog'
+
+      - alert: EbillFailures
+        expr: qrdining_ebill_queue_failed > 3
+        for: 30m
+        labels: { severity: ticket, control: 'D-39' }
+        annotations:
+          summary: 'E-bill delivery failing — check SMTP credentials and SPF/DKIM/DMARC'
+
+  - name: infrastructure
+    rules:
+      - alert: ApiDown
+        expr: probe_success{job="blackbox-health"} == 0
+        for: 2m
+        labels: { severity: page, control: 'B12' }
+        annotations:
+          summary: 'The API readiness probe fails from outside'
+          runbook: 'docs/oncall.md#api-down'
+
+      - alert: DatabaseDown
+        expr: pg_up == 0
+        for: 1m
+        labels: { severity: page, control: 'B12' }
+        annotations:
+          summary: 'PostgreSQL is not reachable'
+          runbook: 'docs/oncall.md#database-down'
+
+      - alert: DatabaseReplicationLag
+        expr: pg_replication_lag_seconds > 300
+        for: 5m
+        labels: { severity: ticket }
+        annotations: { summary: 'Replica lag above 5 minutes' }
+
+      - alert: DiskAlmostFull
+        expr: |
+          (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay"}) < 0.15
+        for: 10m
+        labels: { severity: page, control: 'B12' }
+        annotations:
+          summary: 'Less than 15% disk left on {{ $labels.mountpoint }}'
+          runbook: 'docs/oncall.md#disk-space'
+
+      - alert: CertificateExpiringSoon
+        expr: probe_ssl_earliest_cert_expiry{job="blackbox-https"} - time() < 14 * 86400
+        for: 1h
+        labels: { severity: page, control: 'B12' }
+        annotations:
+          summary: 'The TLS certificate expires in less than 14 days'
+          description: 'Caddy renews automatically; a warning here means ACME is failing — check port 80 reachability and the ACME account.'
+
+      - alert: CertificateExpiryBroken
+        expr: probe_ssl_earliest_cert_expiry{job="blackbox-https"} - time() < 3 * 86400
+        for: 10m
+        labels: { severity: page, control: 'B12' }
+        annotations: { summary: 'TLS certificate expires in under 3 days' }
+
+      - alert: BackupMissing
+        expr: time() - qrdining_backup_last_success_seconds > 129600
+        for: 1h
+        labels: { severity: page, control: 'B9' }
+        annotations:
+          summary: 'No successful backup in 36 hours'
+          runbook: 'docs/backup/README.md'
+
+      - alert: ContainerRestarting
+        expr: changes(container_start_time_seconds[1h]) > 3
+        for: 5m
+        labels: { severity: ticket }
+        annotations: { summary: 'A container restarted more than three times in an hour' }
+
+  - name: security
+    rules:
+      # The audit hash chain is verified on demand (GET /admin/audit/verify) and by
+      # the daily ops check in docs/oncall.md. A negative result is reported there
+      # rather than here: this rule set only alerts on things it can observe.
+      - alert: EdgeRejectionSpike
+        expr: increase(caddy_http_requests_total{status=~"403|429"}[15m]) > 300
+        for: 10m
+        labels: { severity: ticket }
+        annotations: { summary: 'Unusually many requests rejected at the edge' }

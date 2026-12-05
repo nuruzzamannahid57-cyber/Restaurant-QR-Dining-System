@@ -1,0 +1,8 @@
+# Security contact for the QR dining deployment.
+# Replace every <placeholder> at launch (docs/launch-blockers.md).
+Contact: mailto:security@example.com
+Expires: 2027-12-31T23:59:59.000Z
+Encryption: https://example.com/.well-known/pgp-key.txt
+Preferred-Languages: en, bn
+Canonical: https://example.com/.well-known/security.txt
+Policy: https://example.com/vulnerability-disclosure

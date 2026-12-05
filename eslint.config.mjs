@@ -171,5 +171,29 @@ export default tseslint.config(
       '@typescript-eslint/no-unused-vars': 'off',
     },
   },
+  /**
+   * Load tests and operational scripts run outside the app.
+   *
+   * k6 injects `__VU`, `__ITER` and `__ENV` as globals, and the tool scripts are
+   * plain Node CLIs. Linting them against the browser/app profile would only
+   * produce noise, but they stay linted for the things that matter (`eval`,
+   * `child_process`, unused variables) by this narrower block.
+   */
+  {
+    files: ['loadtest/**/*.js'],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: 'module',
+      globals: { ...globals.node, __VU: 'readonly', __ITER: 'readonly', __ENV: 'readonly' },
+    },
+  },
+  {
+    files: ['tools/**/*.mjs', 'scripts/**/*.mjs'],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: 'module',
+      globals: { ...globals.node },
+    },
+  },
   prettier,
 );

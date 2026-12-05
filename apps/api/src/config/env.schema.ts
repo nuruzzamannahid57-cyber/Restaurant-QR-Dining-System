@@ -93,6 +93,12 @@ export interface AppConfig {
   readonly corsOrigins: readonly string[];
   readonly trustedProxyCidrs: readonly string[];
   readonly trustedProxyHops: number;
+  /**
+   * Seed for `RestaurantSettings.venueIpRanges`, used only while the stored list is
+   * still empty (first boot). The admin UI is authoritative afterwards: the venue
+   * network changes with the venue, not with a deploy.
+   */
+  readonly venueIpRangesSeed: readonly string[];
   readonly logLevel: string;
   readonly hstsEnabled: boolean;
   readonly breachCheckEnabled: boolean;
@@ -105,6 +111,8 @@ export interface AppConfig {
   readonly maxBodyBytes: number;
   readonly totpIssuer: string;
   readonly adminIpAllowlistEnabled: boolean;
+  /** ClamAV is required in production; uploads fail closed without it. */
+  readonly clamav: { readonly host: string | null; readonly port: number };
   readonly payments: PaymentsConfig;
   readonly paymentVelocity: PaymentVelocityConfig;
   readonly mail: MailConfig;
@@ -230,6 +238,12 @@ const envSchema = z.object({
   CORS_ORIGINS: csv,
   TRUSTED_PROXY_CIDRS: csv,
   TRUSTED_PROXY_HOPS: intFromEnv(1, 0, 5),
+  VENUE_IP_RANGES: csv,
+  // Uploads: an antivirus host is mandatory in production, and the two stand-ins
+  // are refused there by name rather than by accident.
+  CLAMAV_HOST: z.string().optional(),
+  CLAMAV_PORT: intFromEnv(3310, 1, 65_535),
+  UPLOAD_SCANNER: z.enum(['clamav', 'mock-clean', 'mock-infected']).optional(),
   LOG_LEVEL: z.enum(['silent', 'trace', 'debug', 'info', 'warn', 'error', 'fatal']).default('info'),
   HSTS_ENABLED: booleanish(undefined),
   BREACH_CHECK_ENABLED: booleanish(undefined),
@@ -574,6 +588,50 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     if (!cidr.test(entry)) problems.push(`TRUSTED_PROXY_CIDRS: "${entry}" is not a CIDR block`);
   }
 
+  // ── production hardening ────────────────────────────────────────────────
+  // Everything below refuses to boot rather than degrading quietly: a stack that
+  // starts with a weakened control looks healthy and is not.
+  if (isProduction) {
+    if (e.COOKIE_SECURE === false) {
+      problems.push(
+        'COOKIE_SECURE=false is refused in production (session cookies must be HTTPS-only)',
+      );
+    }
+    if (e.LOG_LEVEL === 'trace' || e.LOG_LEVEL === 'debug') {
+      problems.push(
+        `LOG_LEVEL=${e.LOG_LEVEL} is refused in production: it logs request bodies and tokens`,
+      );
+    }
+    if (e.TRUSTED_PROXY_CIDRS.length === 0) {
+      problems.push(
+        'TRUSTED_PROXY_CIDRS is required in production: without it every request looks like the proxy and the venue/off-site split is meaningless',
+      );
+    }
+    if (!e.CLAMAV_HOST) {
+      problems.push(
+        'CLAMAV_HOST is required in production: menu uploads fail closed without a scanner',
+      );
+    }
+    if (e.UPLOAD_SCANNER && e.UPLOAD_SCANNER !== 'clamav') {
+      problems.push(
+        `UPLOAD_SCANNER=${e.UPLOAD_SCANNER} is a test stand-in and cannot be used in production`,
+      );
+    }
+    if (e.PAYMENT_RETURN_BASE_URL && !e.PAYMENT_RETURN_BASE_URL.startsWith('https://')) {
+      problems.push('PAYMENT_RETURN_BASE_URL must be https in production');
+    }
+  }
+  for (const entry of e.VENUE_IP_RANGES) {
+    if (!cidr.test(entry)) problems.push(`VENUE_IP_RANGES: "${entry}" is not a CIDR block`);
+  }
+  if (isProduction) {
+    for (const origin of e.CORS_ORIGINS) {
+      if (!origin.startsWith('https://')) {
+        problems.push(`CORS_ORIGINS: "${origin}" must be https in production`);
+      }
+    }
+  }
+
   if (isProduction && e.CORS_ORIGINS.length === 0) {
     problems.push('CORS_ORIGINS must list the web origin(s) in production');
   }
@@ -607,6 +665,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     corsOrigins: Object.freeze([...e.CORS_ORIGINS]),
     trustedProxyCidrs: Object.freeze([...e.TRUSTED_PROXY_CIDRS]),
     trustedProxyHops: e.TRUSTED_PROXY_HOPS,
+    venueIpRangesSeed: Object.freeze([...e.VENUE_IP_RANGES]),
     logLevel: e.LOG_LEVEL,
     hstsEnabled: e.HSTS_ENABLED ?? isProduction,
     breachCheckEnabled: e.BREACH_CHECK_ENABLED ?? !isTest,
@@ -619,6 +678,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     maxBodyBytes: e.MAX_REQUEST_BODY_BYTES,
     totpIssuer: e.TOTP_ISSUER,
     adminIpAllowlistEnabled: e.ADMIN_IP_ALLOWLIST_ENABLED ?? false,
+    clamav: Object.freeze({ host: e.CLAMAV_HOST ?? null, port: e.CLAMAV_PORT }),
     payments,
     paymentVelocity: Object.freeze({
       windowMinutes: e.PAYMENT_VELOCITY_WINDOW_MINUTES,

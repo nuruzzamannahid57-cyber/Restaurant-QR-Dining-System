@@ -9,3 +9,9 @@ apps/web/.next
 apps/web/playwright-report
 apps/web/test-results
 apps/web/next-env.d.ts
+# Files whose format is owned by another tool.
+deploy/observability/vector.toml
+deploy/postgres/initdb/*.sh
+deploy/backup/*.sh
+*.svg
+docs/table-cards/*.pdf

@@ -167,6 +167,9 @@ jobs:
       # This job runs NODE_ENV=production, and production refuses to boot without a
       # complete mailbox configuration — the seed loads the same validated config as
       # the server. The credentials are throwaway; the password is generated below.
+      # Production refuses to boot without a scanner host (HARDEN-05); the seed never
+      # contacts it, so a name that does not resolve is fine here.
+      CLAMAV_HOST: clamav.ci.invalid
       MAIL_TRANSPORT: smtp
       SMTP_HOST: mail.ci.invalid
       SMTP_PORT: '587'
@@ -263,3 +266,92 @@ jobs:
             --to-schema-datamodel apps/api/prisma/schema.prisma \
             --shadow-database-url "postgresql://qrdining@localhost:5432/qrdining_shadow?schema=public" \
             --exit-code
+
+  backup-drill:
+    name: backup · restore drill (PostgreSQL 16)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16.4-alpine
+        env:
+          POSTGRES_USER: qrdining
+          POSTGRES_PASSWORD: drill
+          POSTGRES_DB: qrdining
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U qrdining -d qrdining"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGPASSWORD: drill
+      PG_ADMIN_URL: postgresql://qrdining:drill@localhost:5432/qrdining?schema=public
+      SOURCE_DATABASE_URL: postgresql://qrdining:drill@localhost:5432/qrdining?schema=public
+      BACKUP_OPENSSL_PASSPHRASE: drill-passphrase-only-for-this-run
+      BACKUP_HMAC_KEY: drill-hmac-key-only-for-this-run-0123456789
+      BACKUP_PROM_FILE: /tmp/qrdining-backup.prom
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # A small stand-in schema: the drill compares every table's row count, so the
+      # data has to look like data, not like one empty table.
+      - name: Seed a database to back up
+        run: |
+          psql "$PG_ADMIN_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE TABLE bills (id serial primary key, total numeric(12,2), created_at timestamptz default now());
+          CREATE TABLE payments (id serial primary key, bill_id int references bills(id), amount numeric(12,2));
+          INSERT INTO bills (total) SELECT (random()*900+100)::numeric(12,2) FROM generate_series(1, 500);
+          INSERT INTO payments (bill_id, amount) SELECT id, total FROM bills;
+          SQL
+      - name: Take a backup, restore it, compare every table
+        run: ./deploy/backup/restore-drill.sh
+      - name: Assert the backup metric was written
+        run: |
+          test -s "$BACKUP_PROM_FILE"
+          grep -q 'qrdining_backup_last_success_seconds' "$BACKUP_PROM_FILE"
+      - name: A tampered backup must be refused
+        run: |
+          set +e
+          tmp="$(mktemp -d)"
+          BACKUP_DIR="$tmp" BACKUP_ENCRYPTION=openssl ./deploy/backup/backup.sh
+          file="$(ls "$tmp"/*.dump.enc | head -n1)"
+          printf 'tamper' >> "$file"
+          BACKUP_ENCRYPTION=openssl TARGET_DATABASE_URL="$PG_ADMIN_URL" BACKUP_FILE="$file" \
+            ./deploy/backup/restore.sh
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then
+            echo "::error::a modified backup was restored — integrity check is not working"
+            exit 1
+          fi
+          echo "tampered backup refused (exit $status), as designed"
+
+  e2e-web:
+    name: e2e · guest journey in a real browser (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build -w @qrdining/shared
+      # Browsers are downloaded by Playwright itself, not by npm: no package's
+      # install hook runs in this repository.
+      - run: npx playwright install --with-deps chromium
+      - name: Guest journey and browser security properties
+        run: npm run test:e2e:web
+        env:
+          E2E_TABLE_TOKEN: e2e-table-token
+          E2E_SEATING_PIN: '246810'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: playwright-report
+          path: apps/web/playwright-report
+          if-no-files-found: ignore
+          retention-days: 7

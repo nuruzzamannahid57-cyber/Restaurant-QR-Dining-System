@@ -183,3 +183,22 @@ restaurant name + table number shown above the payment buttons. Details in
 
 Payment gateways run in **mock mode** until merchant credentials are supplied, so the full
 order → kitchen → pay → review flow is testable end-to-end without going live.
+
+## Steps 8–10: deployment, verification and launch
+
+| Area                                             | Where to start                                                                                                                                                   |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Production stack (compose, images, roles, proxy) | [docs/deployment.md](docs/deployment.md), `docker-compose.prod.yml`, `deploy/`                                                                                   |
+| Backups and the nightly restore drill            | [deploy/backup/README.md](deploy/backup/README.md)                                                                                                               |
+| Alert rules and runbooks                         | `deploy/observability/`, [docs/oncall.md](docs/oncall.md)                                                                                                        |
+| Threat model and control traceability            | [docs/threat-model.md](docs/threat-model.md), [docs/traceability.md](docs/traceability.md)                                                                       |
+| Penetration-test pack                            | [docs/pen-test-pack.md](docs/pen-test-pack.md), [docs/pen-test-findings.csv](docs/pen-test-findings.csv)                                                         |
+| Failure drills and load tests                    | [docs/failure-drills.md](docs/failure-drills.md), [docs/performance.md](docs/performance.md), `loadtest/`                                                        |
+| Staff guides                                     | [docs/staff-guide-en.md](docs/staff-guide-en.md), [docs/staff-guide-bn.md](docs/staff-guide-bn.md), [docs/admin-guide.md](docs/admin-guide.md)                   |
+| Table cards and venue network                    | [docs/table-cards.md](docs/table-cards.md), [docs/captive-portal.md](docs/captive-portal.md)                                                                     |
+| Launch sequence                                  | [docs/go-live.md](docs/go-live.md), [docs/uat-checklist.md](docs/uat-checklist.md), [docs/rollback.md](docs/rollback.md)                                         |
+| Security operations                              | [docs/security-operations.md](docs/security-operations.md), [docs/incident-response.md](docs/incident-response.md), [docs/key-rotation.md](docs/key-rotation.md) |
+| What code cannot do                              | **[docs/launch-blockers.md](docs/launch-blockers.md)**                                                                                                           |
+
+Generate the printable QR cards with `node tools/qr-cards/generate.mjs` (see
+[docs/table-cards.md](docs/table-cards.md)); a sample PDF is committed.

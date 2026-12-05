@@ -1,0 +1,2 @@
+id,title,severity,area,endpoint,repro_steps,evidence,owner,sla_due,status,fix_commit,retest_date
+PT-001,Example: coupon budget double-spend across two tables,High,payments,/bills/coupon,"Two sessions, same coupon code, parallel POST","Har file + video",technical-owner,2026-01-15,open,,

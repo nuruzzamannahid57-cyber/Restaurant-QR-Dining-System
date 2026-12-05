@@ -7,6 +7,7 @@ import { ApiError } from '../common/problem';
 import { invalidVenueRanges } from '../traffic/ip';
 import { TrafficService } from '../traffic/traffic.service';
 import { AuditService } from '../audit/audit.service';
+import { AppConfigService } from '../config/config.module';
 import { SettingsPatch } from './dto';
 import { SettingsView, toSettingsView } from './settings.view';
 
@@ -29,6 +30,7 @@ export class SettingsService implements OnModuleInit {
     @Inject(DB) private readonly db: Db,
     private readonly traffic: TrafficService,
     private readonly audit: AuditService,
+    private readonly config: AppConfigService,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -40,7 +42,13 @@ export class SettingsService implements OnModuleInit {
   private async loadTrafficConfig(): Promise<void> {
     try {
       const settings = await this.db.settings.get();
-      this.traffic.updateVenueRanges(settings.venueIpRanges);
+      // First boot has no stored list yet, so the deployment's own ranges seed it.
+      // Once an admin saves the list, the database wins and the env value is inert.
+      const ranges =
+        settings.venueIpRanges.length > 0
+          ? settings.venueIpRanges
+          : this.config.all.venueIpRangesSeed;
+      this.traffic.updateVenueRanges(ranges);
       this.traffic.updateTrustedProxyHops(settings.trustedProxyHops);
     } catch {
       // A database that is not reachable at boot must not stop the process: the
