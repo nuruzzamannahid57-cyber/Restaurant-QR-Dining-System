@@ -80,22 +80,52 @@ jobs:
             sleep 2
           done
           echo "web did not start"; tail -50 /tmp/next.log; exit 1
-      - name: lighthouse ci
+      - name: lighthouse collect
         env:
           NODE_ENV: production
         run: |
           set +e
-          # A gate that fails silently is worse than no gate: the log tail is echoed as
-          # annotations (GitHub keeps only the first ten, so the summary goes first).
           export CHROME_PATH="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser || true)"
           echo "chrome: ${CHROME_PATH:-not found}"
-          npx --yes @lhci/cli@0.14.x autorun --config=apps/web/lighthouserc.json > /tmp/lhci.log 2>&1
+          # `collect` and `assert` are separate steps on purpose: if collection dies, the
+          # assertion report cannot tell you anything, and mixing them hides which half broke.
+          npx --yes @lhci/cli@0.14.x collect \
+            --config=apps/web/lighthouserc.json > /tmp/lhci-collect.log 2>&1
           status=$?
-          grep -E "^(Assertion|  ✕|  ✓|.*Median|.*failure|.*Error)" /tmp/lhci.log | tail -30 || true
+          tail -25 /tmp/lhci-collect.log
           if [ $status -ne 0 ]; then
-            tail -40 /tmp/lhci.log | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
+            tail -25 /tmp/lhci-collect.log | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
           fi
           exit $status
+
+      - name: lighthouse assert (fails the build)
+        env:
+          NODE_ENV: production
+        run: |
+          set +e
+          npx --yes @lhci/cli@0.14.x assert --config=apps/web/lighthouserc.json > /tmp/lhci-assert.log 2>&1
+          status=$?
+          cat /tmp/lhci-assert.log
+          # One annotation per failed assertion, so the reason survives even when the raw
+          # step log is not retrievable (it often is not, and a red gate with no reason is
+          # just noise). GitHub keeps the first ten annotations, so they are bounded.
+          node -e '
+            const fs = require("node:fs");
+            const path = ".lighthouseci/assertion-results.json";
+            if (!fs.existsSync(path)) process.exit(0);
+            const results = JSON.parse(fs.readFileSync(path, "utf8"));
+            const failed = results.filter((r) => !r.passed).slice(0, 8);
+            for (const r of failed) {
+              const actual =
+                r.actual === undefined ? "" : ` — actual ${Math.round(r.actual * 100) / 100}`;
+              console.log(`::error::${r.auditId}: ${r.operator} ${r.expected}${actual}`);
+            }
+          ' || true
+          if [ $status -ne 0 ]; then
+            tail -15 /tmp/lhci-assert.log | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
+          fi
+          exit $status
+
       - name: upload report
         if: always()
         uses: actions/upload-artifact@v4

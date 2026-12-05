@@ -7,26 +7,67 @@
         "http://127.0.0.1:3000/staff/kitchen"
       ],
       "numberOfRuns": 3,
-      "_note": "These tokens are not seeded, so the guest routes render their verified-shell error state. That is deliberate for now: the shell, fonts and CSS are what LCP and CLS are gate on, and a seeded run belongs with the Playwright stack (blocker #16).",
       "settings": {
-        "preset": "desktop",
         "throttlingMethod": "simulate",
-        "throttling": { "rttMs": 150, "throughputKbps": 1638, "cpuSlowdownMultiplier": 4 },
-        "screenEmulation": { "mobile": true, "width": 390, "height": 844, "deviceScaleFactor": 3 },
+        "throttling": {
+          "rttMs": 150,
+          "throughputKbps": 1638,
+          "cpuSlowdownMultiplier": 4
+        },
+        "screenEmulation": {
+          "mobile": true,
+          "width": 390,
+          "height": 844,
+          "deviceScaleFactor": 3
+        },
+        "formFactor": "mobile",
         "skipAudits": ["canonical", "is-crawlable", "robots-txt"]
       }
     },
     "assert": {
       "assertions": {
-        "largest-contentful-paint": ["error", { "maxNumericValue": 2500 }],
-        "cumulative-layout-shift": ["error", { "maxNumericValue": 0.02 }],
-        "total-blocking-time": ["error", { "maxNumericValue": 200 }],
-        "interactive": ["warn", { "maxNumericValue": 3500 }],
-        "first-contentful-paint": ["error", { "maxNumericValue": 1800 }],
+        "largest-contentful-paint": [
+          "error",
+          {
+            "maxNumericValue": 2500
+          }
+        ],
+        "cumulative-layout-shift": [
+          "error",
+          {
+            "maxNumericValue": 0.02
+          }
+        ],
+        "total-blocking-time": [
+          "error",
+          {
+            "maxNumericValue": 200
+          }
+        ],
+        "interactive": [
+          "warn",
+          {
+            "maxNumericValue": 3500
+          }
+        ],
+        "first-contentful-paint": [
+          "error",
+          {
+            "maxNumericValue": 1800
+          }
+        ],
         "uses-responsive-images": "off",
-        "unused-javascript": ["warn", { "maxLength": 1 }]
+        "unused-javascript": [
+          "warn",
+          {
+            "maxLength": 1
+          }
+        ]
       }
     },
-    "upload": { "target": "filesystem", "outputDir": ".lighthouseci" }
+    "upload": {
+      "target": "filesystem",
+      "outputDir": ".lighthouseci"
+    }
   }
 }
