@@ -461,8 +461,13 @@ session that begins before local midnight when the suite happens to run just aft
 - The Lottie scenes have never been played in a browser here; only the fallback path ran.
 - No production Docker build, no compose stack, and no payment has been executed from this
   environment; k6 load tests were never run.
-- ZAP baseline: the last runs failed on the ClamAV egress regression, which is fixed on the
-  branch but was not re-verified at the time of writing.
+- **ZAP baseline has never produced a report.** Every run on record — this branch and two
+  dependabot branches — fails in the _Build and start the stack_ step with exit code 7 (curl
+  could not connect) after the thirty-minute readiness loop, so the scan step never runs and
+  the artifact is empty. The stack itself is exercised elsewhere (the API e2e suites, the
+  live-ClamAV job, the compose smoke in `deployment.md` §2), so this is a CI plumbing
+  failure, not a finding about the app; it is launch blocker #21 and nobody should read the
+  red check as "ZAP found something".
 - **Nothing Cloudflare-specific has run.** There was no account to deploy to, so
   `wrangler deploy`, the OpenNext build, Socket.IO through a service binding, clamd inside
   the container image, the container's cold start, the managed-Postgres connection and the
