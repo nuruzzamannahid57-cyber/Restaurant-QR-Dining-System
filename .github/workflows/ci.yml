@@ -307,7 +307,11 @@ jobs:
             | sudo tee /etc/apt/sources.list.d/pgdg.list
           sudo apt-get update
           sudo apt-get install -y postgresql-client-16
-          psql --version
+          # Debian's `pg_wrapper` picks the *newest* installed client unless told
+          # otherwise, so 16 goes first on PATH rather than behind a wrapper that
+          # will keep choosing something newer.
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+          /usr/lib/postgresql/16/bin/pg_dump --version
       # A small stand-in schema: the drill compares every table's row count, so the
       # data has to look like data, not like one empty table.
       - name: Seed a database to back up
