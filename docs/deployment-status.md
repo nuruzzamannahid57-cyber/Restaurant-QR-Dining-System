@@ -10,14 +10,22 @@ Last updated: 2026-12-05.
 
 ## 1. The two halves, separately
 
-| Half                 | Platform                                         | State                                                                                 |
-| -------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------- |
-| Web (Next.js 15)     | Vercel, team `cyberking`, project `qrdining-web` | **Deployed.** `dpl_DKWZfY5Ezd4q4wvUBnGogUDXrACe` of `a8d436d` reached `READY` in 55 s |
-| API (NestJS + clamd) | Cloudflare Containers, Worker `qrdining-api`     | **Not deployed.** No image was built, no Worker was published                         |
-| Database             | Supabase Postgres                                | **Schema applied, not seeded.** 36 tables + 28 enums, 0 rows, no staff accounts       |
+| Half                 | Platform                                     | State                                                                                    |
+| -------------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Web (Next.js 15)     | Cloudflare Workers, Worker `qrdining-web`    | **Not deployed.** A Vercel build of `a8d436d` still answers, but is no longer the target |
+| API (NestJS + clamd) | Cloudflare Containers, Worker `qrdining-api` | **Not deployed.** No image was built, no Worker was published                            |
+| Database             | Supabase Postgres                            | **Schema applied, not seeded.** 36 tables + 28 enums, 0 rows, no staff accounts          |
 
-The web tier is therefore a real deployment with nothing behind it. That is the intended
-half-way state of the Vercel pass, not a failure of it.
+The target changed: both halves belong on Cloudflare. The web Worker is public at
+`https://qrdining-web.<account-subdomain>.workers.dev` — `apps/web/wrangler.jsonc` sets
+`workers_dev: true`, because this deployment has no custom domain — and the API Worker stays
+private behind the `API` service binding (`workers_dev: false`, ADR CF-2). That asymmetry is
+the security property, not an oversight: with the web tier as a Worker, `/api/*` never leaves
+Cloudflare and the container needs no hostname at all.
+
+The Vercel deployment from the previous pass is still live and still returns `404` on `/api/*`
+for exactly the reason it always did — `API_ORIGIN` unset, nothing to rewrite to. It is no
+longer where the site is meant to live; treat it as an artefact of the earlier plan.
 
 ### Web project configuration as deployed
 
@@ -34,7 +42,8 @@ that does not exist.
 
 ## 2. What a browser sees today, and why
 
-Observed on the deployed alias, `/staff/login`:
+Observed on the Vercel alias (the previous target) — the same two `404`s appear on any
+tier while there is no API behind it:
 
 ```
 GET /staff/login           200  — the form renders, bilingual toggle included
@@ -106,17 +115,29 @@ Two things to know before touching this database:
 
 ## 4. What remains, in order
 
-1. **Build and push the API image**, digest noted (`infra/cloudflare/README.md` steps 1–2).
-2. **Deploy the API Worker** with `CLOUDFLARE_API_PUBLIC=true` so it has a hostname — the
-   hybrid branch of that README. Confirm `GET https://qrdining-api.<account>.workers.dev/health/ready`
-   answers `403` without an assertion: that is the perimeter working.
-3. **Generate `EDGE_ASSERTION_SECRET` once**, put it in the Worker
-   (`wrangler secret put`) and in the Vercel project.
-4. **Set `API_ORIGIN`** on the Vercel project and **redeploy**.
-5. **Baseline, then seed** the database: `prisma migrate resolve --applied 0001_init` once
-   (section 3), then the seed and the real admin from `seed-and-first-login.md`. The schema is
-   already in place; only the rows are missing.
-6. **Run the smoke script** with both URLs; every line should read `ok`.
+1. **Baseline the database first.** `prisma migrate resolve --applied 0001_init` (section 3).
+   The deploy workflow runs `prisma migrate deploy`, which fails on `already exists` while
+   `_prisma_migrations` is empty — so this is a precondition, not housekeeping.
+2. **Set the repository variables** (Settings → Secrets and variables → Actions):
+   `CLOUDFLARE_DEPLOY_ENABLED=true`, `CLOUDFLARE_WEB_TIER=worker`,
+   `CLOUDFLARE_SITE_URL=https://qrdining-web.<account-subdomain>.workers.dev`.
+   Leave `CLOUDFLARE_API_PUBLIC` and `CLOUDFLARE_API_WORKER_URL` **unset** — that is what keeps
+   the API private; `infra/cloudflare/README.md` §"Deploying after that" explains why.
+3. **Set the secrets**: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `DATABASE_URL`
+   (session-mode pooler, port 5432, `sslmode=require`).
+4. **Set the API Worker's own secrets**, because `NODE_ENV=production` will not boot without
+   them: `JWT_SECRET`, `MFA_ENCRYPTION_KEY`, `EDGE_ASSERTION_SECRET`, `SSLCOMMERZ_STORE_ID`,
+   `SSLCOMMERZ_STORE_PASSWORD`, `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD`,
+   `PAYMENT_RETURN_BASE_URL` (the web Worker's URL). A container that boots with a weakened
+   control is worse than one that exits — a failed boot here is the design working.
+5. **The web Worker needs `EDGE_ASSERTION_SECRET` too** — the same value — or every `/api/*`
+   call reaches the container unasserted and is refused with `403 UNTRUSTED_EDGE`.
+6. **Run Deploy (Cloudflare)** from the Actions tab. It builds and pushes the image, applies
+   migrations, deploys the API, builds the web Worker with OpenNext and deploys it.
+7. **Seed**, then create the real admin (`seed-and-first-login.md`). The schema is in place;
+   only the rows are missing.
+8. **Run the smoke script** against the `workers.dev` URL. The "API is not publicly reachable"
+   check will read `skip`, which is correct for a private API.
 
-Until step 4 completes, `/staff/login` will keep answering "Request failed" — correctly,
-because half a deployment is not a deployment.
+Until steps 6–7 are done, `/staff/login` answers `404` on `/api/*` — and that is the honest
+signature of "no API yet", not of a wrong password.
