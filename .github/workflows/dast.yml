@@ -24,7 +24,7 @@ jobs:
   zap-baseline:
     name: OWASP ZAP baseline (staging stack)
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -43,12 +43,18 @@ jobs:
           COOKIE_SECURE=false
           ENV
           docker compose up -d --build
-          # Wait for the API and the web tier to answer before scanning.
-          for i in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:3000/healthz >/dev/null 2>&1; then break; fi
-            sleep 5
+          # The API waits for a healthy clamd, and a cold ClamAV volume needs a few
+          # minutes to load signatures. Wait for the *liveness* probe instead of a
+          # fixed sleep, and give the stack twenty minutes on a cold runner.
+          for i in $(seq 1 120); do
+            if curl -fsS http://127.0.0.1:3000/health/live >/dev/null 2>&1; then
+              echo "stack is serving after ${i} checks"
+              break
+            fi
+            sleep 10
           done
-          curl -fsS http://127.0.0.1:3000/healthz
+          curl -fsS http://127.0.0.1:3000/health/live
+          docker compose ps
 
       # Baseline = passive + spider. Active scanning of a payment flow needs a
       # written authorisation and a maintenance window; that belongs to the external
@@ -77,4 +83,4 @@ jobs:
 
       - name: Stack logs on failure
         if: failure()
-        run: docker compose logs --tail=200
+        run: docker compose logs --tail=300
