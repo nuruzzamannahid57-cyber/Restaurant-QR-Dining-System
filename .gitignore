@@ -34,3 +34,10 @@ apps/api/src/generated/
 # logs
 *.log
 npm-debug.log*
+
+# Cloudflare build output and per-release rendered config (docs/cloudflare-architecture.md)
+apps/web/.open-next/
+apps/web/.wrangler/
+infra/cloudflare/api/.wrangler/
+infra/cloudflare/api/wrangler.deploy.jsonc
+infra/cloudflare/api/node_modules/

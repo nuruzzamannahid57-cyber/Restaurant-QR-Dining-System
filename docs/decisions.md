@@ -774,3 +774,43 @@ shaped it:
   security properties. Playwright needs both servers and is run locally
   (`npm run test:e2e:web`); wiring it into CI belongs to the deployment step, with
   a seeded database.
+
+## D-46 — Cloudflare runs the same images, not a second implementation
+
+The system can be deployed two ways: compose on a VPS (the default, [deployment.md](deployment.md))
+and Cloudflare Workers + Containers ([cloudflare-architecture.md](cloudflare-architecture.md)).
+The decision that made the second one possible was refusing to write anything twice: the web
+tier is an OpenNext build of the same Next.js app, the API is the released container image
+plus a loopback scanner, and the database is the same PostgreSQL schema with the same
+migrations. What changes is only what a platform forces to change — where the client
+address comes from, where the scanner lives, how the tiers find each other.
+
+Three consequences are accepted, each named in an ADR rather than buried: the API's
+rate-limit counters were already per process and stay per process (D-38, and the edge now
+carries a flood limit that survives a restart); Socket.IO means exactly one container
+instance, so "scale the API out" is not an available move (ADR CF-8); and uploaded media sits
+on a filesystem that a Cloudflare container does not keep, which is launch blocker #17.
+
+## D-47 — The client address is asserted by our own edge, with an HMAC
+
+Behind Caddy the API reads `X-Forwarded-For` from a peer in `TRUSTED_PROXY_CIDRS` and walks
+it right-to-left (D-26). Behind a Worker the peer is always a Worker, so that rule cannot see
+the guest, and a header the guest can write is not an identity.
+
+So the tier that knows the address signs it:
+`x-qrdining-edge: v1.<issuedAt>.<ip>.<hex hmac-sha256>`, verified with `timingSafeEqual`
+inside a 90-second window, after which every forwarding header the request carried is
+deleted and the verified address is the only one the app will use
+(`apps/api/src/traffic/edge-trust.middleware.ts`). `EDGE_TRUST_MODE=required` refuses a
+request without one, before routing and before rate limiting.
+
+Alternatives rejected: signing in a Cloudflare Transform Rule (it cannot compute an HMAC, and
+a secret in a dashboard rule is readable by a different population from deploy credentials);
+trusting `CF-Connecting-IP` on the container's socket (the peer is the Worker, so the header
+would be attacker-controlled text, which is the bug D-26 exists to prevent); and putting the
+API on a public hostname so a trusted-proxy CIDR could apply (it would make an application
+HMAC the only barrier in front of the container).
+
+The trust is in a shared secret, not in Cloudflare: the assertion proves the request came
+from something holding the secret — our edge — and the reason a request from the internet
+never reaches the container is that the API Worker has no public hostname at all.

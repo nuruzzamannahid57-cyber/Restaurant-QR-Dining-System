@@ -14,7 +14,7 @@ export interface ClientAddress {
   /** Canonical address of the client, or null when nothing parseable arrived. */
   readonly ip: string | null;
   /** Where the answer came from — surfaced in logs and the admin console. */
-  readonly source: 'socket' | 'forwarded' | 'unresolved';
+  readonly source: 'socket' | 'forwarded' | 'edge' | 'unresolved';
   /** True when the TCP peer is a configured trusted proxy. */
   readonly trustedPeer: boolean;
   /** Number of proxy hops that were skipped. */
@@ -23,6 +23,14 @@ export interface ClientAddress {
 
 export interface ResolveClientIpInput {
   readonly remoteAddress?: string | null;
+  /**
+   * Address from a verified edge assertion (`EdgeTrustMiddleware`). When present it is
+   * the answer and nothing else is consulted: the trust is cryptographic, not
+   * topological, so a container behind a Worker needs no trusted proxy CIDR at all.
+   * `trustedPeer` is reported as `true` because the address is vouched for, and `source`
+   * says `edge` so a log reader can tell which rule applied.
+   */
+  readonly assertedIp?: string | null;
   readonly forwardedFor?: string | string[] | null;
   readonly trustedProxies: CidrSet;
   /** Maximum number of trusted hops to walk (RestaurantSettings.trustedProxyHops). */
@@ -41,6 +49,11 @@ function splitForwarded(header: string | string[] | null | undefined): string[] 
 }
 
 export function resolveClientIp(input: ResolveClientIpInput): ClientAddress {
+  const asserted = normaliseIp(input.assertedIp ?? null);
+  if (asserted !== null) {
+    return { ip: asserted, source: 'edge', trustedPeer: true, hops: 0 };
+  }
+
   const peer = normaliseIp(input.remoteAddress);
   const trustedPeer = peer !== null && input.trustedProxies.contains(peer);
 

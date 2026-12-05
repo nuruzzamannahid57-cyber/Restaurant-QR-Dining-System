@@ -1,0 +1,19 @@
+{
+  "name": "@qrdining/cloudflare-api-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Worker + Container that runs the NestJS API image on Cloudflare (docs/cloudflare-architecture.md)",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev"
+  },
+  "dependencies": {
+    "@cloudflare/containers": "0.3.7"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "wrangler": "4.171.0"
+  }
+}

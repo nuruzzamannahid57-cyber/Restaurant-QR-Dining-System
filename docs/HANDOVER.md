@@ -21,7 +21,7 @@ is [launch-blockers.md](launch-blockers.md) — go there before promising anyone
 | `apps/web`        | Next.js guest PWA + staff consoles (kitchen, waiter, cashier) + admin           |
 | `packages/shared` | Types and money helpers both apps import; **builds first**                      |
 | `deploy/`         | Caddy config, backup scripts, ClamAV allowlist, observability                   |
-| `docs/`           | This file plus architecture, decisions (D-1…D-46), threat model, runbooks       |
+| `docs/`           | This file plus architecture, decisions (D-1…D-47), threat model, runbooks       |
 
 **Prerequisites:** Node **22.11** (`.nvmrc`), npm 10+, and either PostgreSQL 16 or Docker.
 
@@ -108,6 +108,23 @@ owner's data, not fixture data). Create them as the owner:
 | `backups`              | `internal`                   | Nightly encrypted dump, upload, and a restore drill that compares row counts               |
 
 Full detail: [deployment.md](deployment.md) §1.
+
+### The other deployment: Cloudflare
+
+The same images and the same contracts also run on Cloudflare Workers + Containers — a web
+Worker (OpenNext build of `apps/web`), an API Worker holding one named container (the
+released NestJS image plus a loopback ClamAV), and a managed PostgreSQL. It is **specified
+and configurable, but has never been deployed** — see
+[cloudflare-architecture.md](cloudflare-architecture.md) for the diagram, the fourteen
+decisions (CF-1 … CF-12) and the list of what is unverified, and
+[`../infra/cloudflare/README.md`](../infra/cloudflare/README.md) for the commands.
+
+Two differences matter to an operator:
+
+|                          | compose                                                          | Cloudflare                                                        |
+| ------------------------ | ---------------------------------------------------------------- | ----------------------------------------------------------------- |
+| The API's client address | `X-Forwarded-For` from Caddy inside `TRUSTED_PROXY_CIDRS` (D-26) | signed by the edge, verified by the API (`x-qrdining-edge`, D-47) |
+| The scanner              | the `clamav` service on the internal network                     | clamd inside the API container, loopback only (ADR CF-6)          |
 
 ---
 
@@ -392,7 +409,7 @@ investigate afterwards. Nothing in this system is worth a queue at the door.
 | Question                                      | File                                                                                                             |
 | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | What is not finished, and what blocks launch? | **[launch-blockers.md](launch-blockers.md)**                                                                     |
-| Why was it built this way?                    | [decisions.md](decisions.md) (D-1 … D-46)                                                                        |
+| Why was it built this way?                    | [decisions.md](decisions.md) (D-1 … D-47)                                                                        |
 | How does it fit together?                     | [architecture.md](architecture.md)                                                                               |
 | What can go wrong, and what do we claim?      | [threat-model.md](threat-model.md), [security.md](security.md)                                                   |
 | Which control is tested by which test?        | [traceability.md](traceability.md)                                                                               |
@@ -408,12 +425,29 @@ investigate afterwards. Nothing in this system is worth a queue at the door.
 
 ## 10. Verification status at handover
 
-Measured on this checkout, `npm test` at branch head:
+Measured on this checkout at branch head (`npx jest --runInBand` in `apps/api`,
+`npx vitest run` in `apps/web`):
 
-- **API** — 45 suites passed, 2 skipped (47 total); **396 tests passed, 7 skipped** (403 total).
-- **Web** — 8 files, **28 tests passed**.
-- Typecheck clean across shared, api and web. Prettier clean. Bundle budgets pass
-  (guest menu 140.2 KB gzip against 200 KB). Lighthouse green on the guest routes.
+- **API** — **48 suites passed, 2 skipped** (50 total); **422 tests passed, 7 skipped**
+  (429 total). The two skipped suites are the ones that need infrastructure this sandbox
+  does not have: `test/prisma-db.e2e-spec.ts` (`TEST_PERSISTENCE=prisma` plus a real
+  PostgreSQL) and `test/uploads-clamav.e2e-spec.ts` (a reachable clamd). The e2e journey
+  suites run against the in-memory driver and do run.
+- **Web** — **10 files, 42 tests passed**.
+- Typecheck clean across shared, api and web (`npm run typecheck`). ESLint clean
+  (`npx eslint .`). Prettier clean. Dependency pins exact (67 checked,
+  `scripts/check-pinned-deps.mjs`).
+- New in this pass and covered by tests: the edge assertion (28 assertions across
+  `apps/api/src/traffic/{edge-assertion,edge-trust.middleware}.spec.ts`,
+  `apps/web/src/lib/{edge-assertion,edge-proxy}.test.ts`, including a pinned HMAC vector
+  asserted in both suites), the verified-address path into `TrafficService`, and the
+  business-day boundary in analytics (`apps/api/src/common/business-time.spec.ts`).
+
+**Fixed while verifying this pass:** `QueryBudget.parse` read a `YYYY-MM-DD` range as UTC
+midnight while every daily figure in the system is a Dhaka business day (UTC+6). Between
+00:00 and 06:00 local, "today's revenue" therefore started six hours late. It now parses
+through `businessDayStart`, and `apps/api/test/analytics.e2e-spec.ts` no longer builds a
+session that begins before local midnight when the suite happens to run just after it.
 
 **Not verified — do not repeat these as facts:**
 
@@ -429,3 +463,20 @@ Measured on this checkout, `npm test` at branch head:
   environment; k6 load tests were never run.
 - ZAP baseline: the last runs failed on the ClamAV egress regression, which is fixed on the
   branch but was not re-verified at the time of writing.
+- **Nothing Cloudflare-specific has run.** There was no account to deploy to, so
+  `wrangler deploy`, the OpenNext build, Socket.IO through a service binding, clamd inside
+  the container image, the container's cold start, the managed-Postgres connection and the
+  WAF rules are all unexecuted. The smoke script has been syntax-checked, not run. The full
+  list, with how to close each one, is
+  [cloudflare-architecture.md](cloudflare-architecture.md) §10.
+
+**Known gaps an operator inherits (not fixed on this branch, each with an owner in
+[launch-blockers.md](launch-blockers.md)):**
+
+1. Uploaded media would not survive a container restart on Cloudflare (blocker #17). On
+   compose it lives on the `uploads` volume and is fine.
+2. Exactly one API container is possible while Socket.IO keeps rooms in memory (ADR CF-8).
+3. ClamAV signature freshness has no Prometheus metric on Cloudflare (blocker #19); the
+   `ClamavSignaturesStale` alert lives in `deploy/observability/alerts.yml` and scrapes a
+   host that does not exist there.
+4. In-memory rate-limit and MFA-challenge state resets on every restart (D-38, ADR CF-9).

@@ -1,0 +1,185 @@
+name: Deploy (Cloudflare)
+
+# Deploys the Workers + Container described in docs/cloudflare-architecture.md.
+#
+# Not part of pull-request CI: a PR runs the test suite, this runs the release. It is
+# gated on `vars.CLOUDFLARE_DEPLOY_ENABLED == 'true'` so a fork cannot deploy with
+# inherited secrets, and so an account that has not been set up yet does not show a red
+# check on every merge.
+#
+# Rollback (docs/cloudflare-architecture.md §11):
+#   web   → `wrangler rollback qrdining-web`
+#   api   → re-run this workflow with `image_digest` set to the previous release digest
+#   both  → `docker` tag history in GHCR is the list of what to go back to
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_digest:
+        description: 'Existing API image digest (sha256:…) to deploy. Empty = build the current commit.'
+        required: false
+        default: ''
+      skip_smoke:
+        description: 'Skip the post-deploy smoke test (only for a rollback during an incident)'
+        required: false
+        default: 'false'
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+  packages: write # push the API container image
+  id-token: write # cosign keyless signing
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE: ${{ github.repository }}-api-cloudflare
+  SITE_URL: ${{ vars.CLOUDFLARE_SITE_URL }}
+
+jobs:
+  deploy:
+    name: migrate · build · deploy · smoke
+    if: ${{ vars.CLOUDFLARE_DEPLOY_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.22.3
+          cache: npm
+
+      - name: Install
+        run: npm ci --ignore-scripts
+
+      - name: Rebuild esbuild
+        run: npm rebuild esbuild
+
+      - name: Build the shared package and the API
+        run: |
+          npm run build -w @qrdining/shared
+          npm run build -w @qrdining/api
+
+      # The container image is built from the release Dockerfile, so a schema change is
+      # applied by the same commit that ships the code expecting it. Migrations run from
+      # the runner, not from the container: a container that can alter the schema is a
+      # container that can drop it.
+      - name: Apply database migrations
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: npx prisma migrate deploy --schema apps/api/prisma/schema.prisma
+
+      - name: Resolve the API image digest
+        id: image
+        env:
+          INPUT_DIGEST: ${{ inputs.image_digest }}
+        run: |
+          if [ -n "${INPUT_DIGEST:-}" ]; then
+            echo "digest=${INPUT_DIGEST}" >> "$GITHUB_OUTPUT"
+            echo "Using the requested digest ${INPUT_DIGEST}"
+            exit 0
+          fi
+          echo "digest=" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+        if: ${{ steps.image.outputs.digest == '' }}
+
+      - uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
+        if: ${{ steps.image.outputs.digest == '' }}
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The Cloudflare image is the released runtime image plus a loopback ClamAV
+      # (ADR CF-6). The base is pinned by digest, so this build is reproducible.
+      - name: Build and push the API container image
+        id: build
+        if: ${{ steps.image.outputs.digest == '' }}
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: .
+          file: infra/cloudflare/api/Dockerfile
+          build-args: |
+            API_IMAGE=${{ env.REGISTRY }}/${{ github.repository }}-api:${{ github.ref_name }}
+          push: true
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE }}:${{ github.sha }}
+          provenance: true
+          sbom: true
+
+      - name: Record the digest
+        id: digest
+        env:
+          INPUT_DIGEST: ${{ steps.image.outputs.digest }}
+          BUILT_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          digest="${INPUT_DIGEST:-$BUILT_DIGEST}"
+          test -n "$digest" || { echo 'no image digest to deploy' >&2; exit 1; }
+          echo "value=$digest" >> "$GITHUB_OUTPUT"
+          echo "Deploying ${REGISTRY}/${IMAGE}@${digest}"
+
+      - name: Install the Worker tooling
+        run: npm install --no-audit --no-fund --prefix infra/cloudflare/api
+
+      # The digest is the only thing that changes between deploys, so it is substituted
+      # into a copy of the committed config rather than committed per release: the
+      # committed file keeps a visible placeholder, and a deploy can never be a tag.
+      - name: Render the API Worker config with the release digest
+        env:
+          DIGEST: ${{ steps.digest.outputs.value }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib
+          source = pathlib.Path('infra/cloudflare/api/wrangler.jsonc').read_text()
+          rendered = source.replace('REPLACE_WITH_RELEASE_DIGEST', os.environ['DIGEST'])
+          pathlib.Path('infra/cloudflare/api/wrangler.deploy.jsonc').write_text(rendered)
+          PY
+
+      - name: Deploy the API Worker (Container)
+        working-directory: infra/cloudflare/api
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler deploy -c wrangler.deploy.jsonc
+
+      # The adapter and wrangler are deploy tooling, not application dependencies: they
+      # are pinned here, installed without touching a manifest, and never part of the
+      # lockfile a developer inherits. Bump them here, deliberately, as a visible diff.
+      - name: Build the web Worker
+        working-directory: apps/web
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
+        run: |
+          npm install --no-save --no-audit --no-fund \
+            @opennextjs/cloudflare@1.20.20 wrangler@4.171.0
+          npx opennextjs-cloudflare build
+
+      - name: Deploy the web Worker
+        working-directory: apps/web
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler deploy -c wrangler.jsonc
+
+      - name: Smoke test
+        if: ${{ inputs.skip_smoke != 'true' }}
+        run: |
+          test -n "${SITE_URL:-}" || { echo 'CLOUDFLARE_SITE_URL repository variable is not set' >&2; exit 1; }
+          sh scripts/cloudflare/smoke.sh "$SITE_URL" "${{ vars.CLOUDFLARE_API_WORKER_URL }}"
+
+      - name: Write the deploy receipt
+        run: |
+          {
+            echo "## Cloudflare deploy"
+            echo ""
+            echo "| Thing | Value |"
+            echo "| --- | --- |"
+            echo "| Commit | \`${GITHUB_SHA}\` |"
+            echo "| API image | \`${REGISTRY}/${IMAGE}@${{ steps.digest.outputs.value }}\` |"
+            echo "| Site | ${SITE_URL} |"
+            echo ""
+            echo "Rollback: \`wrangler rollback qrdining-web\`, or re-run with the previous digest."
+          } >> "$GITHUB_STEP_SUMMARY"

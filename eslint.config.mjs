@@ -23,6 +23,10 @@ export default tseslint.config(
       'apps/api/prisma/migrations/**',
       '**/playwright-report/**',
       'apps/web/next-env.d.ts',
+      // Deploy-time wiring: imports the OpenNext build output, which does not exist
+      // during lint. The logic it calls is in apps/web/src/lib/edge-proxy.ts.
+      'apps/web/cloudflare-worker.ts',
+      'apps/web/open-next.config.ts',
       '**/test-results/**',
     ],
   },

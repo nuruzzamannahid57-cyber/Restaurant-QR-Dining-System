@@ -1,0 +1,52 @@
+{
+  // The web tier on Cloudflare Workers, built by @opennextjs/cloudflare.
+  //
+  //   npx opennextjs-cloudflare build     # writes .open-next/
+  //   npx wrangler deploy -c wrangler.jsonc
+  //
+  // Never `wrangler deploy` before a build: the worker entry and the assets both live
+  // under .open-next/ and are produced by that step.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "qrdining-web",
+  "main": "cloudflare-worker.ts",
+  "compatibility_date": "2026-08-04",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+
+  // Static output of `next build`. The binding name is the one the adapter expects.
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS",
+  },
+
+  // The API container Worker. No public hostname: this binding is the only way in, so
+  // `/api/*` never leaves Cloudflare and a request from the internet cannot reach the
+  // container directly (docs/cloudflare-architecture.md, ADR CF-2).
+  "services": [{ "binding": "API", "service": "qrdining-api" }],
+
+  // next/image needs a transformation binding on Workers. Without it the optimiser
+  // falls back to serving the original file (see ADR CF-4 for the cost trade-off and
+  // the pre-generated-variant alternative that removes this dependency).
+  "images": { "binding": "IMAGES" },
+
+  "vars": {
+    // Used only by `next start` and by the compose path; on Workers the `/api/*`
+    // interception in cloudflare-worker.ts means no request is ever sent to this host.
+    "API_ORIGIN": "http://api.invalid",
+    // Never serve the development gallery from a deployed build.
+    "ENABLE_GALLERY": "0",
+  },
+
+  "observability": { "enabled": true },
+  "upload_source_maps": true,
+
+  // Secrets are set with `wrangler secret put`, never here:
+  //   EDGE_ASSERTION_SECRET  — signs the client address for the API (same value as the
+  //                            API worker's secret)
+  //
+  // No route is declared in this file. The hostname is attached per environment in
+  // infra/cloudflare/README.md (`wrangler deploy --route` or a custom domain), so a
+  // fork cannot accidentally claim a production hostname by deploying a config file.
+  "routes": [],
+}

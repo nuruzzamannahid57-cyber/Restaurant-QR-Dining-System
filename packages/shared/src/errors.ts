@@ -17,6 +17,8 @@ export const ERROR_CODES = {
   VALIDATION_FAILED: { status: 422, title: 'Validation Failed' },
   UNAUTHORIZED: { status: 401, title: 'Unauthorized' },
   FORBIDDEN: { status: 403, title: 'Forbidden' },
+  /** The request did not carry a valid Worker-signed client address (ADR D-47). */
+  UNTRUSTED_EDGE: { status: 403, title: 'Untrusted edge' },
   NOT_FOUND: { status: 404, title: 'Not Found' },
   METHOD_NOT_ALLOWED: { status: 405, title: 'Method Not Allowed' },
   CONFLICT: { status: 409, title: 'Conflict' },

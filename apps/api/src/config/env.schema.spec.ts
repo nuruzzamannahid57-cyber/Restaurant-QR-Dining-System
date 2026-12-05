@@ -309,3 +309,46 @@ describe('mail configuration fails closed (D-39)', () => {
     expect(problems).toContain('MAIL_REPLY_TO must be a bare email address');
   });
 });
+
+describe('the edge assertion secret is a secret of its own (ADR D-47)', () => {
+  const SECRET = 'edge-secret-edge-secret-edge-secret-32';
+
+  it('is not needed when no edge is signing (the compose path)', () => {
+    const config = loadConfig(productionEnv());
+    expect(config.edgeTrust).toEqual({ mode: 'off', secret: null, maxSkewSeconds: 90 });
+  });
+
+  it('accepts a Cloudflare deployment that runs in required mode', () => {
+    const config = loadConfig(
+      productionEnv({ EDGE_TRUST_MODE: 'required', EDGE_ASSERTION_SECRET: SECRET }),
+    );
+    expect(config.edgeTrust.mode).toBe('required');
+    expect(config.edgeTrust.secret).toBe(SECRET);
+  });
+
+  it('refuses a mode without a secret, because the container would accept nothing', () => {
+    const problems = problemsOf(productionEnv({ EDGE_TRUST_MODE: 'required' }));
+    expect(problems.join('\n')).toMatch(/EDGE_ASSERTION_SECRET must be at least 32/);
+  });
+
+  it('refuses a short secret', () => {
+    const problems = problemsOf(
+      productionEnv({ EDGE_TRUST_MODE: 'optional', EDGE_ASSERTION_SECRET: 'too-short' }),
+    );
+    expect(problems.join('\n')).toMatch(/EDGE_ASSERTION_SECRET must be at least 32/);
+  });
+
+  it('refuses reusing the JWT signing key', () => {
+    const problems = problemsOf(
+      productionEnv({ EDGE_TRUST_MODE: 'required', EDGE_ASSERTION_SECRET: STRONG_JWT }),
+    );
+    expect(problems.join('\n')).toMatch(/must be a secret of its own/);
+  });
+
+  it('refuses reusing the MFA encryption key', () => {
+    const problems = problemsOf(
+      productionEnv({ EDGE_TRUST_MODE: 'required', EDGE_ASSERTION_SECRET: STRONG_MFA_KEY }),
+    );
+    expect(problems.join('\n')).toMatch(/must be a secret of its own/);
+  });
+});
