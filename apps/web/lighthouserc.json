@@ -7,6 +7,7 @@
         "http://127.0.0.1:3000/staff/kitchen"
       ],
       "numberOfRuns": 3,
+      "_note": "These tokens are not seeded, so the guest routes render their verified-shell error state. That is deliberate for now: the shell, fonts and CSS are what LCP and CLS are gate on, and a seeded run belongs with the Playwright stack (blocker #16).",
       "settings": {
         "preset": "desktop",
         "throttlingMethod": "simulate",
