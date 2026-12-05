@@ -100,6 +100,10 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run build -w @qrdining/shared
+      # Vite transforms TypeScript with esbuild, whose installer is a postinstall
+      # script — skipped above, on purpose, for every other dependency. Rebuilding
+      # that one package is narrower than running arbitrary install scripts.
+      - run: npm rebuild esbuild
       - name: Typecheck
         run: npm run typecheck -w @qrdining/web
       - name: Unit and component tests
