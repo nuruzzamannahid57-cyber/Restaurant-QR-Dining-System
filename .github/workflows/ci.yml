@@ -337,19 +337,34 @@ jobs:
         run: |
           test -s "$BACKUP_PROM_FILE"
           grep -q 'qrdining_backup_last_success_seconds' "$BACKUP_PROM_FILE"
+      # A backup whose bytes no longer match its manifest must never reach
+      # pg_restore. The fixture is synthetic on purpose: it exercises the integrity
+      # gate itself, independent of how the dump above was produced.
       - name: A tampered backup must be refused
         run: |
+          dir="$(mktemp -d)"
+          printf 'not-a-real-dump' > "$dir/qrdining-t.dump.enc"
+          openssl dgst -sha256 -hmac "$BACKUP_HMAC_KEY" -binary "$dir/qrdining-t.dump.enc" \
+            | base64 > "$dir/qrdining-t.dump.enc.hmac"
+          sha256sum "$dir/qrdining-t.dump.enc" > "$dir/qrdining-t.dump.enc.sha256"
+          printf '{"ciphertextSha256":"%s","plaintextSha256":"%s"}' \
+            "$(printf '0%.0s' {1..64})" "$(printf '0%.0s' {1..64})" \
+            > "$dir/qrdining-t.manifest.json"
+
           set +e
-          tmp="$(mktemp -d)"
-          BACKUP_DIR="$tmp" BACKUP_ENCRYPTION=openssl ./deploy/backup/backup.sh
-          file="$(ls "$tmp"/*.dump.enc | head -n1)"
-          printf 'tamper' >> "$file"
-          BACKUP_ENCRYPTION=openssl TARGET_DATABASE_URL="$PG_ADMIN_URL" BACKUP_FILE="$file" \
-            ./deploy/backup/restore.sh
+          BACKUP_ENCRYPTION=openssl TARGET_DATABASE_URL="$PG_ADMIN_URL" \
+            BACKUP_FILE="$dir/qrdining-t.dump.enc" ./deploy/backup/restore.sh \
+            > "$dir/restore.log" 2>&1
           status=$?
           set -e
+
+          cat "$dir/restore.log"
           if [ "$status" -eq 0 ]; then
-            echo "::error::a modified backup was restored — integrity check is not working"
+            echo "::error::a backup with a mismatched hash was restored — the integrity gate is broken"
             exit 1
           fi
-          echo "tampered backup refused (exit $status), as designed"
+          if ! grep -q 'hash mismatch' "$dir/restore.log"; then
+            echo "::error::the restore failed, but not at the integrity check"
+            exit 1
+          fi
+          echo "tampered backup refused at the integrity check, as designed"
