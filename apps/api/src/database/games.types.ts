@@ -89,8 +89,17 @@ export interface CouponRow {
   validFrom: Date | null;
   validTo: Date | null;
   issuedToTableId: string | null;
+  /** The visit the prize belongs to — redemption is only valid on its bill. */
+  issuedToSessionId: string | null;
+  /** The finished room that produced it; unique, so a room pays out once. */
+  issuedForRoomId: string | null;
+  /** Policy snapshot at issue time, so a later settings change cannot inflate it. */
+  minBillAmount: string;
+  maxDiscountAmount: string;
   issuedAt: Date | null;
   redeemedAt: Date | null;
+  redeemedOnBillId: string | null;
+  reversedAt: Date | null;
   createdAt: Date;
 }
 

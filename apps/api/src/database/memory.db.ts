@@ -27,6 +27,12 @@ import {
   WaiterCallCreateData,
 } from './db.port';
 import type { BillRow, PaymentRow, ProcessedWebhookRow } from './billing.types';
+import type { CouponRedeemOutcome, PrizeIssueInput, PrizeIssueOutcome } from './prize.types';
+import { couponDiscountPaisa, isCouponValidAt, meetsMinimumBill } from '../prizes/prize-math';
+import { computeBill } from '../billing/bill.math';
+import { businessDayRange } from '../common/business-time';
+import { fromPaisa, toPaisa } from '@qrdining/shared';
+import { newCouponCode } from './coupon-code';
 import {
   AddOnRow,
   CategoryRow,
@@ -126,6 +132,8 @@ export class MemoryDb implements Db {
   private readonly gamePlayerRows = new Map<string, GamePlayerRow>();
   private readonly gameMoveRows = new Map<string, GameMoveRow>();
   private readonly couponRows = new Map<string, CouponRow>();
+  /** Tail of the serialised prize queue (see `withPrizeLock`). */
+  private prizeQueue: Promise<unknown> = Promise.resolve();
   private readonly webhookRows: ProcessedWebhookRow[] = [];
   private settingsRow: SettingsRow;
   private auditSeq = 0n;
@@ -1182,7 +1190,166 @@ export class MemoryDb implements Db {
       [...this.couponRows.values()].filter(
         (row) => row.issuedToTableId === tableId && (row.issuedAt ?? row.createdAt) >= since,
       ).length,
+
+    // ── prizes (D-44) ─────────────────────────────────────────────────
+    // The in-memory driver has no row anchors, so a per-database mutex stands in
+    // for the row lock the Prisma driver takes. Both drivers expose exactly the
+    // same promises, which is what the concurrency tests exercise.
+    issuePrize: (input: PrizeIssueInput): Promise<PrizeIssueOutcome> =>
+      this.withPrizeLock(async () => {
+        const day = businessDayRange(input.now);
+        const usage = this.issuedUsage(day.from, day.to);
+        const duplicate = [...this.couponRows.values()].some(
+          (row) => row.issuedForRoomId === input.roomId,
+        );
+        if (duplicate) {
+          return {
+            coupon: null,
+            reason: 'DUPLICATE',
+            usedCount: usage.count,
+            usedPaisa: usage.paisa,
+          };
+        }
+        const overCount = usage.count >= input.budget.maxCount;
+        const overValue = usage.paisa + toPaisa(input.maxDiscountAmount) > input.budget.maxPaisa;
+        if (overCount || overValue) {
+          return { coupon: null, reason: 'BUDGET', usedCount: usage.count, usedPaisa: usage.paisa };
+        }
+
+        const row: CouponRow = {
+          id: randomUUID(),
+          code: newCouponCode(),
+          titleEn: input.titleEn,
+          titleBn: input.titleBn,
+          descriptionEn: input.descriptionEn,
+          descriptionBn: input.descriptionBn,
+          discountType: input.discountType,
+          discountValue: input.discountValue,
+          minBillAmount: input.minBillAmount,
+          maxDiscountAmount: input.maxDiscountAmount,
+          isActive: true,
+          validFrom: input.validFrom,
+          validTo: input.validTo,
+          issuedToTableId: input.tableId,
+          issuedToSessionId: input.sessionId,
+          issuedForRoomId: input.roomId,
+          issuedAt: input.now,
+          redeemedAt: null,
+          redeemedOnBillId: null,
+          reversedAt: null,
+          createdAt: input.now,
+        };
+        this.couponRows.set(row.id, row);
+        return {
+          coupon: clone(row),
+          reason: 'ISSUED',
+          usedCount: usage.count,
+          usedPaisa: usage.paisa,
+        };
+      }),
+
+    redeemOnBill: async (input: {
+      code: string;
+      billId: string;
+      sessionId: string;
+      now: Date;
+    }): Promise<CouponRedeemOutcome> =>
+      this.withPrizeLock(async () => {
+        const coupon = [...this.couponRows.values()].find((row) => row.code === input.code);
+        if (!coupon) return { ok: false, reason: 'NOT_FOUND' };
+        if (!coupon.issuedToSessionId || coupon.issuedToSessionId !== input.sessionId) {
+          return { ok: false, reason: 'NOT_YOURS' };
+        }
+        if (coupon.redeemedAt) return { ok: false, reason: 'ALREADY_USED' };
+        if (!isCouponValidAt(coupon, input.now)) return { ok: false, reason: 'EXPIRED' };
+
+        const bill = this.billRows.get(input.billId);
+        if (!bill || bill.sessionId !== input.sessionId) return { ok: false, reason: 'NOT_FOUND' };
+        if (bill.status !== 'OPEN' && bill.status !== 'REQUESTED') {
+          return { ok: false, reason: 'BILL_NOT_OPEN' };
+        }
+        if (bill.couponId && bill.couponId !== coupon.id) {
+          return { ok: false, reason: 'ALREADY_USED' };
+        }
+
+        const subtotalPaisa = toPaisa(bill.subtotal);
+        if (!meetsMinimumBill(coupon, subtotalPaisa)) return { ok: false, reason: 'BELOW_MINIMUM' };
+
+        const discountPaisa = couponDiscountPaisa(coupon, subtotalPaisa);
+        const totals = computeBill({
+          subtotal: bill.subtotal,
+          vatPercent: bill.vatPercent,
+          serviceChargePercent: bill.serviceChargePercent,
+          discountAmount: fromPaisa(discountPaisa),
+        });
+
+        const at = input.now;
+        const nextBill: BillRow = {
+          ...bill,
+          couponId: coupon.id,
+          discountAmount: totals.discountAmount,
+          total: totals.total,
+          vatAmount: totals.vatAmount,
+          serviceChargeAmount: totals.serviceChargeAmount,
+        };
+        const nextCoupon: CouponRow = {
+          ...coupon,
+          isActive: false,
+          redeemedAt: at,
+          redeemedOnBillId: bill.id,
+        };
+        this.billRows.set(nextBill.id, nextBill);
+        this.couponRows.set(nextCoupon.id, nextCoupon);
+        return {
+          ok: true,
+          coupon: clone(nextCoupon),
+          bill: clone(nextBill),
+          discountPaisa,
+        };
+      }),
+
+    reverseForBill: (billId: string, now: Date): Promise<CouponRow | null> =>
+      this.withPrizeLock(async () => {
+        const coupon = [...this.couponRows.values()].find(
+          (row) => row.redeemedOnBillId === billId && !row.reversedAt,
+        );
+        if (!coupon) return null;
+        const reversed: CouponRow = {
+          ...coupon,
+          isActive: false,
+          reversedAt: now,
+        };
+        this.couponRows.set(reversed.id, reversed);
+        return clone(reversed);
+      }),
+
+    issuedBetween: async (from: Date, to: Date): Promise<{ count: number; paisa: number }> =>
+      this.issuedUsage(from, to),
   };
+
+  /** Issued-coupon usage for a window: how many, and their worst-case value. */
+  private issuedUsage(from: Date, to: Date): { count: number; paisa: number } {
+    const rows = [...this.couponRows.values()].filter(
+      (row) => row.issuedAt !== null && row.issuedAt >= from && row.issuedAt < to,
+    );
+    return {
+      count: rows.length,
+      paisa: rows.reduce((sum, row) => sum + toPaisa(row.maxDiscountAmount), 0),
+    };
+  }
+
+  /**
+   * Serialises the prize critical section. The queue never rejects, so one failed
+   * redemption cannot wedge every later one.
+   */
+  private withPrizeLock<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.prizeQueue.then(work, work);
+    this.prizeQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
 
   readonly analyticsApi = {
     ordersBetween: async (from: Date, to: Date): Promise<OrderWithItems[]> =>

@@ -128,6 +128,13 @@ export const ERROR_CODES = {
   ANALYTICS_RANGE_TOO_LARGE: { status: 422, title: 'Validation Failed' },
   ANALYTICS_BUSY: { status: 429, title: 'Too Many Requests' },
   ANALYTICS_EXPORT_TOO_LARGE: { status: 422, title: 'Validation Failed' },
+
+  // ── prize coupons (D-44) ───────────────────────────────────────────────
+  COUPON_NOT_FOUND: { status: 404, title: 'Not Found' },
+  COUPON_NOT_YOURS: { status: 403, title: 'Forbidden' },
+  COUPON_ALREADY_USED: { status: 409, title: 'Conflict' },
+  COUPON_EXPIRED: { status: 409, title: 'Conflict' },
+  COUPON_MIN_BILL_NOT_MET: { status: 422, title: 'Validation Failed' },
 } as const satisfies Record<string, ErrorDefinition>;
 
 export type ErrorCode = keyof typeof ERROR_CODES;

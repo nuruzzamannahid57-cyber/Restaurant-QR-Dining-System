@@ -34,6 +34,7 @@ import {
   GameRoomRow,
   GameRow,
 } from './games.types';
+import type { CouponRedeemOutcome, PrizeIssueInput, PrizeIssueOutcome } from './prize.types';
 
 export interface UserListQuery {
   role?: StaffRole;
@@ -537,6 +538,26 @@ export interface Db {
     byCode(code: string): Promise<CouponRow | null>;
     listByTable(tableId: string): Promise<CouponRow[]>;
     countIssuedToTableSince(tableId: string, since: Date): Promise<number>;
+    /**
+     * Issue a room's prize as one serialised unit of work.
+     *
+     * Every rule that must hold under concurrency lives here rather than in the
+     * service: a second payout for the same room is a `DUPLICATE`, and the day's
+     * budget is measured and consumed inside the same critical section, so two
+     * finished rooms can never spend the last coupon twice (D-44).
+     */
+    issuePrize(input: PrizeIssueInput): Promise<PrizeIssueOutcome>;
+    /** Redeem a coupon against an OPEN bill of its own session, exactly once. */
+    redeemOnBill(input: {
+      code: string;
+      billId: string;
+      sessionId: string;
+      now: Date;
+    }): Promise<CouponRedeemOutcome>;
+    /** Void the coupon a refunded bill consumed; it is never reusable afterwards. */
+    reverseForBill(billId: string, now: Date): Promise<CouponRow | null>;
+    /** Prizes issued in a window — the admin budget meter. */
+    issuedBetween(from: Date, to: Date): Promise<{ count: number; paisa: number }>;
   };
 
   // ── analytics (step 6) ──────────────────────────────────────────────

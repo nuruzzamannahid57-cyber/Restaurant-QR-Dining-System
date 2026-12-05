@@ -366,6 +366,15 @@ model RestaurantSettings {
   gamePrizeWinsPerDay       Int           @default(1) @map("game_prize_wins_per_day")
   gamePrizeDiscountType     DiscountType  @default(PERCENT) @map("game_prize_discount_type")
   gamePrizeDiscountValue    Decimal       @default(10.00) @map("game_prize_discount_value") @db.Decimal(10, 2)
+  /// A coupon is only redeemable once the bill reaches this subtotal.
+  gamePrizeMinBillAmount    Decimal       @default(500.00) @map("game_prize_min_bill_amount") @db.Decimal(12, 2)
+  /// Hard ceiling on what one coupon can take off, in taka (paisa internally).
+  gamePrizeMaxDiscountAmount Decimal      @default(200.00) @map("game_prize_max_discount_amount") @db.Decimal(12, 2)
+  /// Restaurant-wide daily prize budget: count and total value.
+  gamePrizeDailyBudgetCount Int           @default(20) @map("game_prize_daily_budget_count")
+  gamePrizeDailyBudgetAmount Decimal      @default(2000.00) @map("game_prize_daily_budget_amount") @db.Decimal(12, 2)
+  /// Admin is alerted once this share of either budget is used (D-44).
+  gamePrizeBudgetAlertPercent Int         @default(80) @map("game_prize_budget_alert_percent")
   reviewsAutoPublish        Boolean  @default(true) @map("reviews_auto_publish")
   sessionTtlMinutes         Int      @default(240) @map("session_ttl_minutes")
   bookingAutoReleaseMinutes Int      @default(15) @map("booking_auto_release_minutes")
@@ -856,6 +865,8 @@ model Bill {
   discountApprovedById   String?    @map("discount_approved_by_id") @db.Uuid
   discountSecondApproverId String?  @map("discount_second_approver_id") @db.Uuid
   total                  Decimal    @default(0) @db.Decimal(12, 2)
+  /// The prize coupon applied to this bill, if any (one per bill, non-stackable).
+  couponId               String?    @map("coupon_id") @db.Uuid
   amountPaid             Decimal    @default(0) @map("amount_paid") @db.Decimal(12, 2)
   requestedAt            DateTime?  @map("requested_at")
   paidAt                 DateTime?  @map("paid_at")
@@ -1103,8 +1114,22 @@ model Coupon {
   validFrom       DateTime?    @map("valid_from")
   validTo         DateTime?    @map("valid_to")
   issuedToTableId String?      @map("issued_to_table_id") @db.Uuid
+  /// The visit a prize belongs to: redemption is only valid on this session's bill.
+  issuedToSessionId String?    @map("issued_to_session_id") @db.Uuid
+  /// The finished room that produced the coupon. Unique, so two concurrent
+  /// finishes of the same room can only ever create one coupon.
+  issuedForRoomId String?      @unique @map("issued_for_room_id") @db.Uuid
+  /// Policy snapshot at issue time (D-44): a later settings change cannot make an
+  /// already-issued coupon worth more than it was.
+  minBillAmount   Decimal      @default(0) @map("min_bill_amount") @db.Decimal(12, 2)
+  maxDiscountAmount Decimal    @default(0) @map("max_discount_amount") @db.Decimal(12, 2)
   issuedAt        DateTime?    @map("issued_at")
   redeemedAt      DateTime?    @map("redeemed_at")
+  /// The bill the coupon was applied to; also the reversal key.
+  redeemedOnBillId String?     @map("redeemed_on_bill_id") @db.Uuid
+  /// Set when a refund reverses the redemption. A reversed coupon is dead, not
+  /// reusable: win → redeem → refund → win again would be a money loop.
+  reversedAt      DateTime?    @map("reversed_at")
   createdAt       DateTime     @default(now()) @map("created_at")
 
   issuedToTable DiningTable? @relation(fields: [issuedToTableId], references: [id], onDelete: SetNull)

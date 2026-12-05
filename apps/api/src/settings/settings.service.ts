@@ -95,6 +95,9 @@ const MONEY_KEYS = new Set([
   'largeCashMfaThreshold',
   'dualControlRefundThreshold',
   'gamePrizeDiscountValue',
+  'gamePrizeMinBillAmount',
+  'gamePrizeMaxDiscountAmount',
+  'gamePrizeDailyBudgetAmount',
 ]);
 const PERCENT_KEYS = new Set(['vatPercent', 'serviceChargePercent']);
 

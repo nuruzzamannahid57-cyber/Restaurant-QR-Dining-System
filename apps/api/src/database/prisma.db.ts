@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { toMoneyString } from '@qrdining/shared';
+import { toMoneyString, fromPaisa, toPaisa } from '@qrdining/shared';
 import { defaultSettings } from '../settings/defaults';
 import {
   BillCreateData,
@@ -35,6 +35,11 @@ import {
   UserUpdateData,
 } from './db.types';
 import { DatabaseConflict, DatabaseNotFound, isUniqueViolation } from './errors';
+import type { CouponRedeemOutcome, PrizeIssueInput, PrizeIssueOutcome } from './prize.types';
+import { newCouponCode } from './coupon-code';
+import { businessDayRange } from '../common/business-time';
+import { couponDiscountPaisa, isCouponValidAt, meetsMinimumBill } from '../prizes/prize-math';
+import { computeBill } from '../billing/bill.math';
 import {
   CouponCreateData,
   CouponRow,
@@ -166,13 +171,23 @@ interface RawGameRoom extends Omit<GameRoomRow, 'state'> {
   state: unknown;
 }
 
-interface RawCoupon extends Omit<CouponRow, 'discountValue'> {
+interface RawCoupon extends Omit<
+  CouponRow,
+  'discountValue' | 'minBillAmount' | 'maxDiscountAmount'
+> {
   discountValue: Decimalish;
+  minBillAmount: Decimalish;
+  maxDiscountAmount: Decimalish;
 }
 
 function mapCoupon(raw: unknown): CouponRow {
   const row = raw as RawCoupon;
-  return { ...row, discountValue: money(row.discountValue) };
+  return {
+    ...row,
+    discountValue: money(row.discountValue),
+    minBillAmount: money(row.minBillAmount),
+    maxDiscountAmount: money(row.maxDiscountAmount),
+  };
 }
 
 /**
@@ -224,6 +239,8 @@ interface PrismaClientLike {
   gamePlayer: Delegate<GamePlayerRow>;
   gameMove: Delegate<GameMoveRow>;
   coupon: Delegate<RawCoupon>;
+  /** Interactive transaction: the callback gets the same delegates, scoped to it. */
+  $transaction<T>(work: (tx: PrismaClientLike) => Promise<T>): Promise<T>;
   $connect(): Promise<void>;
   $disconnect(): Promise<void>;
 }
@@ -286,12 +303,18 @@ interface RawSettings extends Omit<
   | 'largeCashMfaThreshold'
   | 'dualControlRefundThreshold'
   | 'gamePrizeDiscountValue'
+  | 'gamePrizeMinBillAmount'
+  | 'gamePrizeMaxDiscountAmount'
+  | 'gamePrizeDailyBudgetAmount'
 > {
   vatPercent: Decimalish;
   serviceChargePercent: Decimalish;
   largeCashMfaThreshold: Decimalish;
   dualControlRefundThreshold: Decimalish;
   gamePrizeDiscountValue: Decimalish;
+  gamePrizeMinBillAmount: Decimalish;
+  gamePrizeMaxDiscountAmount: Decimalish;
+  gamePrizeDailyBudgetAmount: Decimalish;
 }
 
 const requireModule = createRequire(__filename);
@@ -315,6 +338,9 @@ function mapSettings(raw: RawSettings): SettingsRow {
     largeCashMfaThreshold: money(raw.largeCashMfaThreshold),
     dualControlRefundThreshold: money(raw.dualControlRefundThreshold),
     gamePrizeDiscountValue: money(raw.gamePrizeDiscountValue),
+    gamePrizeMinBillAmount: money(raw.gamePrizeMinBillAmount),
+    gamePrizeMaxDiscountAmount: money(raw.gamePrizeMaxDiscountAmount),
+    gamePrizeDailyBudgetAmount: money(raw.gamePrizeDailyBudgetAmount),
     venueIpRanges: [...raw.venueIpRanges],
     allowedPaymentHosts: [...raw.allowedPaymentHosts],
     adminIpAllowlist: [...raw.adminIpAllowlist],
@@ -1093,7 +1119,181 @@ export class PrismaDb implements Db {
       ).map(mapCoupon),
     countIssuedToTableSince: async (tableId: string, since: Date) =>
       this.client.coupon.count({ where: { issuedToTableId: tableId, issuedAt: { gte: since } } }),
+
+    // ── prizes (D-44) ─────────────────────────────────────────────────
+    // The whole decision runs inside one interactive transaction, so the day's
+    // usage it reads is the usage the insert consumes. Two rooms finishing at the
+    // same instant cannot both spend the last coupon: the second transaction
+    // blocks on the same rows and then sees the first one's insert. The unique
+    // index on `issuedForRoomId` is the backstop if the transaction is retried.
+    issuePrize: async (input: PrizeIssueInput): Promise<PrizeIssueOutcome> => {
+      const day = businessDayRange(input.now);
+      return this.client.$transaction(async (tx) => {
+        const usage = await this.issuedUsageIn(tx, day.from, day.to);
+        const duplicate = await tx.coupon.findFirst({ where: { issuedForRoomId: input.roomId } });
+        if (duplicate) {
+          return {
+            coupon: null,
+            reason: 'DUPLICATE',
+            usedCount: usage.count,
+            usedPaisa: usage.paisa,
+          };
+        }
+        if (
+          usage.count >= input.budget.maxCount ||
+          usage.paisa + toPaisa(input.maxDiscountAmount) > input.budget.maxPaisa
+        ) {
+          return { coupon: null, reason: 'BUDGET', usedCount: usage.count, usedPaisa: usage.paisa };
+        }
+
+        try {
+          const created = await tx.coupon.create({
+            data: {
+              code: newCouponCode(),
+              titleEn: input.titleEn,
+              titleBn: input.titleBn,
+              descriptionEn: input.descriptionEn,
+              descriptionBn: input.descriptionBn,
+              discountType: input.discountType,
+              discountValue: input.discountValue,
+              minBillAmount: input.minBillAmount,
+              maxDiscountAmount: input.maxDiscountAmount,
+              isActive: true,
+              validFrom: input.validFrom,
+              validTo: input.validTo,
+              issuedToTableId: input.tableId,
+              issuedToSessionId: input.sessionId,
+              issuedForRoomId: input.roomId,
+              issuedAt: input.now,
+              redeemedAt: null,
+              redeemedOnBillId: null,
+              reversedAt: null,
+            },
+          });
+          return {
+            coupon: mapCoupon(created),
+            reason: 'ISSUED',
+            usedCount: usage.count,
+            usedPaisa: usage.paisa,
+          };
+        } catch (error) {
+          if (isUniqueViolation(error)) {
+            return {
+              coupon: null,
+              reason: 'DUPLICATE',
+              usedCount: usage.count,
+              usedPaisa: usage.paisa,
+            };
+          }
+          throw error;
+        }
+      });
+    },
+
+    redeemOnBill: async (input: {
+      code: string;
+      billId: string;
+      sessionId: string;
+      now: Date;
+    }): Promise<CouponRedeemOutcome> =>
+      this.client.$transaction(async (tx) => {
+        const rawCoupon = await tx.coupon.findUnique({ where: { code: input.code } });
+        if (!rawCoupon) return { ok: false, reason: 'NOT_FOUND' } as const;
+        const coupon = mapCoupon(rawCoupon);
+        if (!coupon.issuedToSessionId || coupon.issuedToSessionId !== input.sessionId) {
+          return { ok: false, reason: 'NOT_YOURS' } as const;
+        }
+        if (coupon.redeemedAt) return { ok: false, reason: 'ALREADY_USED' } as const;
+        if (!isCouponValidAt(coupon, input.now)) return { ok: false, reason: 'EXPIRED' } as const;
+
+        const rawBill = await tx.bill.findUnique({ where: { id: input.billId } });
+        if (!rawBill) return { ok: false, reason: 'NOT_FOUND' } as const;
+        const bill = mapBill(rawBill);
+        if (bill.sessionId !== input.sessionId) return { ok: false, reason: 'NOT_FOUND' } as const;
+        if (bill.status !== 'OPEN' && bill.status !== 'REQUESTED') {
+          return { ok: false, reason: 'BILL_NOT_OPEN' } as const;
+        }
+        if (bill.couponId && bill.couponId !== coupon.id) {
+          return { ok: false, reason: 'ALREADY_USED' } as const;
+        }
+
+        const subtotalPaisa = toPaisa(bill.subtotal);
+        if (!meetsMinimumBill(coupon, subtotalPaisa)) {
+          return { ok: false, reason: 'BELOW_MINIMUM' } as const;
+        }
+
+        // Claim the coupon with a predicate the database evaluates, so a second
+        // till tab holding the same code loses the race instead of double-spending.
+        const claim = await tx.coupon.updateMany({
+          where: {
+            id: coupon.id,
+            redeemedAt: null,
+            reversedAt: null,
+            isActive: true,
+            issuedToSessionId: input.sessionId,
+          },
+          data: { redeemedAt: input.now, redeemedOnBillId: input.billId, isActive: false },
+        });
+        if (claim.count !== 1) return { ok: false, reason: 'ALREADY_USED' } as const;
+
+        const discountPaisa = couponDiscountPaisa(coupon, subtotalPaisa);
+        const totals = computeBill({
+          subtotal: bill.subtotal,
+          vatPercent: bill.vatPercent,
+          serviceChargePercent: bill.serviceChargePercent,
+          discountAmount: fromPaisa(discountPaisa),
+        });
+        const updatedBill = await tx.bill.update({
+          where: { id: input.billId },
+          data: {
+            couponId: coupon.id,
+            discountAmount: totals.discountAmount,
+            vatAmount: totals.vatAmount,
+            serviceChargeAmount: totals.serviceChargeAmount,
+            total: totals.total,
+          },
+        });
+        const claimed = await tx.coupon.findUnique({ where: { id: coupon.id } });
+        return {
+          ok: true,
+          coupon: mapCoupon(claimed as RawCoupon),
+          bill: mapBill(updatedBill),
+          discountPaisa,
+        };
+      }),
+
+    reverseForBill: async (billId: string, now: Date) => {
+      const row = await this.client.coupon.findFirst({
+        where: { redeemedOnBillId: billId, reversedAt: null },
+      });
+      if (!row) return null;
+      const result = await this.client.coupon.updateMany({
+        where: { id: row.id, reversedAt: null },
+        data: { reversedAt: now, isActive: false },
+      });
+      if (result.count !== 1) return null;
+      const reversed = await this.client.coupon.findUnique({ where: { id: row.id } });
+      return reversed ? mapCoupon(reversed) : null;
+    },
+
+    issuedBetween: async (from: Date, to: Date) => this.issuedUsageIn(this.client, from, to),
   };
+
+  /** Issued prizes in a window, and their worst-case value in paisa. */
+  private async issuedUsageIn(
+    client: PrismaClientLike,
+    from: Date,
+    to: Date,
+  ): Promise<{ count: number; paisa: number }> {
+    const rows = await client.coupon.findMany({
+      where: { issuedAt: { gte: from, lt: to } },
+      select: { maxDiscountAmount: true },
+    });
+    return {
+      count: rows.length,
+      paisa: rows.reduce((sum, row) => sum + toPaisa(money(row.maxDiscountAmount)), 0),
+    };
+  }
 
   // ── analytics (step 6) ──────────────────────────────────────────────
   // Every read is bounded by a closed time window; the service caps the window

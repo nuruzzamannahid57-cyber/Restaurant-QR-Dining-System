@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ApiError } from '../common/problem';
+import { toPaisa } from '@qrdining/shared';
 import { AuditService } from '../audit/audit.service';
 import { businessDayRange as commonBusinessDayRange } from '../common/business-time';
 import { DB } from '../database/database.module';
@@ -11,7 +12,8 @@ import type {
   GameRow,
   GamePlayerRow,
 } from '../database/games.types';
-import { RealtimeBus } from '../realtime/realtime.bus';
+import { RealtimeBus, STAFF_ROOM } from '../realtime/realtime.bus';
+import { budgetAlertDue } from '../prizes/prize-math';
 import { SettingsService } from '../settings/settings.service';
 import {
   applyMove,
@@ -436,38 +438,100 @@ export class GamesService {
       payload: { code: room.code, status: room.status },
     });
     if (room.winnerTableId) {
-      await this.issuePrize(room.id, room.winnerTableId);
+      await this.issuePrize(room);
     }
   }
 
   /**
-   * Prizes are opt-in, and abuse-limited from two directions: a table may only
-   * win `gamePrizeWinsPerDay` coupons per day, and a coupon is issued once per
-   * finished room (the caller passes the room id it just closed).
+   * Prizes are opt-in and gated by three independent checks (D-44).
+   *
+   *  1. The winning visit must have actually sat down and ordered something. A
+   *     rematch between two empty tables is not a visit, and paying coupons for it
+   *     is the cheapest way to drain the budget.
+   *  2. The two visits must have come from different devices. One guest playing
+   *     both seats from the same phone wins every time; with a device check it
+   *     takes two real phones at two real tables.
+   *  3. The restaurant's daily budget (count and value) must still have room, and
+   *     the check and the insert happen in one serialised unit of work, so two
+   *     rooms finishing at the same instant cannot both spend the last slot.
+   *
+   * The coupon is bound to the winning *session*, not the table: it can only be
+   * used on that visit's bill, by that guest, once.
    */
-  private async issuePrize(roomId: string, tableId: string): Promise<CouponRow | null> {
+  private async issuePrize(room: GameRoomRow): Promise<CouponRow | null> {
     const settings = await this.settings.row();
     if (!settings.gamePrizesEnabled || settings.gamePrizeWinsPerDay <= 0) return null;
+    const tableId = room.winnerTableId;
+    if (!tableId) return null;
+
+    const players = await this.db.gamePlayers.listByRoom(room.id);
+    const winner = players.find((player) => player.tableId === tableId);
+    const opponents = winner ? players.filter((player) => player.id !== winner.id) : [];
+    if (!winner?.sessionId || opponents.length === 0) return null;
+
+    const sessions = await Promise.all(
+      [winner, ...opponents].map((player) =>
+        player.sessionId ? this.db.tableSessions.byId(player.sessionId) : Promise.resolve(null),
+      ),
+    );
+    const [winnerSession, ...opponentSessions] = sessions;
+    if (!winnerSession) return null;
+
+    // Everyone in the room has to be on a distinct, identified device. If any
+    // player's visit has no fingerprint there is nothing to compare, so no prize.
+    const devices = [winnerSession, ...opponentSessions].map(
+      (session) => session?.deviceFingerprint,
+    );
+    if (devices.some((device) => !device)) return null;
+    if (new Set(devices).size !== devices.length) return null;
+
+    const orders = await this.db.orders.bySession(winnerSession.id);
+    const realOrders = orders.filter((order) => order.status !== 'CANCELLED');
+    if (realOrders.length === 0) return null;
 
     const { from } = businessDayRange(new Date());
     const already = await this.db.coupons.countIssuedToTableSince(tableId, from);
     if (already >= settings.gamePrizeWinsPerDay) return null;
 
-    const coupon = await this.db.coupons.create({
-      code: await this.uniqueCouponCode(),
+    const now = new Date();
+    const outcome = await this.db.coupons.issuePrize({
+      roomId: room.id,
+      tableId,
+      sessionId: winnerSession.id,
       titleEn: 'Game night prize',
       titleBn: 'গেম নাইট পুরস্কার',
-      descriptionEn: `Won in game room ${roomId.slice(0, 8)}.`,
-      descriptionBn: null,
+      descriptionEn: 'Won at the table — use it on this visit before you pay.',
+      descriptionBn: 'টেবিলেই জিতেছেন — বিল দেওয়ার আগে এই ভিজিটেই ব্যবহার করুন।',
       discountType: settings.gamePrizeDiscountType,
       discountValue: settings.gamePrizeDiscountValue,
-      isActive: true,
-      validFrom: new Date(),
-      validTo: new Date(Date.now() + PRIZE_VALID_DAYS * 24 * 60 * 60 * 1000),
-      issuedToTableId: tableId,
-      issuedAt: new Date(),
-      redeemedAt: null,
+      minBillAmount: settings.gamePrizeMinBillAmount,
+      maxDiscountAmount: settings.gamePrizeMaxDiscountAmount,
+      validFrom: now,
+      validTo: new Date(now.getTime() + PRIZE_VALID_DAYS * 24 * 60 * 60 * 1000),
+      now,
+      budget: {
+        maxCount: settings.gamePrizeDailyBudgetCount,
+        maxPaisa: toPaisa(settings.gamePrizeDailyBudgetAmount),
+      },
     });
+
+    if (outcome.reason === 'BUDGET') {
+      this.realtime.publish({
+        room: STAFF_ROOM,
+        event: 'prize.budget_exhausted',
+        payload: { usedCount: outcome.usedCount, usedPaisa: outcome.usedPaisa },
+      });
+      await this.audit.record({
+        action: 'prize.budget.exhausted',
+        entity: 'Coupon',
+        entityId: room.id,
+        actorType: 'SYSTEM',
+        metadata: { tableId, roomId: room.id, usedCount: outcome.usedCount },
+      });
+      return null;
+    }
+    const coupon = outcome.coupon;
+    if (!coupon) return null;
 
     await this.audit.record({
       action: 'games.prize_issued',
@@ -476,11 +540,48 @@ export class GamesService {
       actorType: 'SYSTEM',
       metadata: {
         tableId,
-        roomId,
+        roomId: room.id,
+        sessionId: winnerSession.id,
         discountType: coupon.discountType,
         discountValue: coupon.discountValue,
+        maxDiscountAmount: coupon.maxDiscountAmount,
+        minBillAmount: coupon.minBillAmount,
       },
     });
+
+    // Warn the floor while there is still budget left to spend deliberately.
+    const used = {
+      count: outcome.usedCount + 1,
+      paisa: outcome.usedPaisa + toPaisa(coupon.maxDiscountAmount),
+    };
+    if (
+      budgetAlertDue(
+        used,
+        {
+          maxCount: settings.gamePrizeDailyBudgetCount,
+          maxPaisa: toPaisa(settings.gamePrizeDailyBudgetAmount),
+        },
+        settings.gamePrizeBudgetAlertPercent,
+      )
+    ) {
+      this.realtime.publish({
+        room: STAFF_ROOM,
+        event: 'prize.budget_alert',
+        payload: {
+          usedCount: used.count,
+          usedPaisa: used.paisa,
+          percent: settings.gamePrizeBudgetAlertPercent,
+        },
+      });
+      await this.audit.record({
+        action: 'prize.budget.alert',
+        entity: 'Coupon',
+        entityId: room.id,
+        actorType: 'SYSTEM',
+        metadata: { usedCount: used.count, usedPaisa: used.paisa },
+      });
+    }
+
     return coupon;
   }
 

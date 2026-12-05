@@ -90,6 +90,7 @@ export class BillingService {
           discountNote: null,
           discountApprovedById: null,
           discountSecondApproverId: null,
+          couponId: null,
           amountPaid: '0.00',
           requestedAt: null,
           paidAt: null,

@@ -19,6 +19,11 @@ export interface SettingsView {
   gamePrizeWinsPerDay: number;
   gamePrizeDiscountType: 'PERCENT' | 'FLAT';
   gamePrizeDiscountValue: string;
+  gamePrizeMinBillAmount: string;
+  gamePrizeMaxDiscountAmount: string;
+  gamePrizeDailyBudgetCount: number;
+  gamePrizeDailyBudgetAmount: string;
+  gamePrizeBudgetAlertPercent: number;
   reviewsAutoPublish: boolean;
   sessionTtlMinutes: number;
   bookingAutoReleaseMinutes: number;
@@ -73,6 +78,11 @@ export function toSettingsView(row: SettingsRow): SettingsView {
     gamePrizeWinsPerDay: row.gamePrizeWinsPerDay,
     gamePrizeDiscountType: row.gamePrizeDiscountType,
     gamePrizeDiscountValue: row.gamePrizeDiscountValue,
+    gamePrizeMinBillAmount: row.gamePrizeMinBillAmount,
+    gamePrizeMaxDiscountAmount: row.gamePrizeMaxDiscountAmount,
+    gamePrizeDailyBudgetCount: row.gamePrizeDailyBudgetCount,
+    gamePrizeDailyBudgetAmount: row.gamePrizeDailyBudgetAmount,
+    gamePrizeBudgetAlertPercent: row.gamePrizeBudgetAlertPercent,
     reviewsAutoPublish: row.reviewsAutoPublish,
     sessionTtlMinutes: row.sessionTtlMinutes,
     bookingAutoReleaseMinutes: row.bookingAutoReleaseMinutes,

@@ -1889,6 +1889,153 @@ paths:
       x-roles: [guest]
       x-rate-limit: { burst: 60, window: 1m, scope: session }
 
+  /bills/coupon:
+    post:
+      operationId: applyPrizeCoupon
+      tags: [Billing]
+      summary: Apply a prize coupon to the current bill
+      description: |-
+        Redeems a game-night prize against **this visit's** open bill. The discount is
+        computed on the server in integer paisa from the coupon's own snapshot — a
+        percentage of the subtotal, then the coupon's hard cap, then the subtotal
+        itself. A coupon is bound to the winning `TableSession`, so a code from
+        another table, another visit, or an already-used or reversed coupon is
+        refused. Only one coupon may be applied to a bill.
+        Audited as `bill.coupon.redeemed`; the coupon flips to inactive in the same
+        serialised step, so two tabs cannot both apply it.
+      security: [{ guestCookie: [] }, { guestSessionToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code:
+                  type: string
+                  pattern: '^[A-Za-z0-9-]{4,24}$'
+                  example: GIFT-7K3M-9XQZ
+      responses:
+        '200':
+          description: Coupon applied; the bill is returned with the new totals
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [bill, coupon]
+                properties:
+                  bill: { $ref: '#/components/schemas/Bill' }
+                  coupon:
+                    type: object
+                    required: [id, code, titleEn, titleBn, discountAmount]
+                    properties:
+                      id: { type: string, format: uuid }
+                      code: { type: string }
+                      titleEn: { type: string }
+                      titleBn: { type: string, nullable: true }
+                      discountAmount: { $ref: '#/components/schemas/Money' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: Already used, expired, or the bill is no longer open (`COUPON_ALREADY_USED`, `COUPON_EXPIRED`, `BILL_NOT_OPEN`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '422':
+          description: The bill has not reached the coupon's minimum (`COUPON_MIN_BILL_NOT_MET`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [guest]
+      x-rate-limit: { burst: 8, window: 5m, scope: ip }
+      x-audit: bill.coupon.redeemed
+      x-events: [bill.coupon_redeemed, bill.updated]
+
+  /staff/bills/{id}/coupon:
+    post:
+      operationId: applyPrizeCouponAtTill
+      tags: [Billing]
+      summary: Cashier applies a prize code the guest read out
+      description: |-
+        The same redemption as `/bills/coupon`, for the till, on the bill the guest
+        names. Refused if the coupon belongs to a different visit. Requires a
+        `DISCOUNT` step-up token and is audited against the staff account.
+      security: [{ staffCookie: [] }]
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/StepUpToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code: { type: string, pattern: '^[A-Za-z0-9-]{4,24}$' }
+      responses:
+        '200':
+          description: Coupon applied
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  bill: { $ref: '#/components/schemas/Bill' }
+                  coupon: { type: object }
+        '403':
+          description: Step-up missing or the coupon is another visit's (`COUPON_NOT_YOURS`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409':
+          description: Already used, expired, or the bill is closed
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [CASHIER, ADMIN]
+      x-step-up: DISCOUNT
+      x-rate-limit: { burst: 30, window: 1m, scope: account }
+      x-audit: bill.coupon.redeemed
+
+  /admin/prizes/budget:
+    get:
+      operationId: getPrizeBudget
+      tags: [Admin]
+      summary: Today's prize budget usage
+      description: |-
+        Coupons issued since local midnight, and their worst-case value (each
+        coupon counted at its own maximum discount, so the meter can never
+        under-report exposure). The admin console warns at
+        `gamePrizeBudgetAlertPercent`; the games service also emits
+        `prize.budget_alert` to the staff room at that threshold.
+      security: [{ staffCookie: [] }]
+      responses:
+        '200':
+          description: Budget and usage
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [budget, used, alertPercent]
+                properties:
+                  budget:
+                    type: object
+                    properties:
+                      maxCount: { type: integer }
+                      maxValue: { $ref: '#/components/schemas/Money' }
+                  used:
+                    type: object
+                    properties:
+                      count: { type: integer }
+                      value: { $ref: '#/components/schemas/Money' }
+                  alertPercent: { type: integer, minimum: 1, maximum: 100 }
+      x-roles: [ADMIN]
+      x-rate-limit: { burst: 60, window: 1m, scope: account }
+
   /bills/{id}/request:
     post:
       operationId: requestBill

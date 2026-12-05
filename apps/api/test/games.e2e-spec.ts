@@ -465,10 +465,12 @@ describe('games: settings toggles and prize abuse limits', () => {
 
   interface Seat {
     tableId: string;
+    sessionId: string;
     token: string;
   }
 
-  async function seat(): Promise<Seat> {
+  /** A seated visit. A prize needs a device fingerprint, so tests name one. */
+  async function seat(deviceFingerprint: string | null = null): Promise<Seat> {
     const table = await ctx.db.tables.create({
       number: tableNumber++,
       label: null,
@@ -481,7 +483,7 @@ describe('games: settings toggles and prize abuse limits', () => {
       isActive: true,
     });
     const token = generateSessionToken();
-    await ctx.db.tableSessions.create({
+    const session = await ctx.db.tableSessions.create({
       tableId: table.id,
       status: 'ACTIVE',
       origin: 'STAFF_OPEN',
@@ -497,9 +499,39 @@ describe('games: settings toggles and prize abuse limits', () => {
       activationPinIssuedById: null,
       activatedAt: new Date(),
       activatedById: null,
-      deviceFingerprint: null,
+      deviceFingerprint,
     });
-    return { tableId: table.id, token };
+    return { tableId: table.id, sessionId: session.id, token };
+  }
+
+  /** A real order for the visit: prizes only pay out to a table that ate. */
+  async function placeOrder(who: Seat, total = '1200.00'): Promise<void> {
+    await ctx.db.orders.create({
+      orderNumber: Math.floor(Math.random() * 100_000),
+      businessDate: new Date(),
+      tableId: who.tableId,
+      sessionId: who.sessionId,
+      roundNumber: 1,
+      notes: null,
+      estimatedMinutes: 15,
+      estimatedReadyAt: new Date(),
+      status: 'SERVED',
+      items: [
+        {
+          menuItemId: 'item-biryani',
+          nameEnSnapshot: 'Kacchi Biryani',
+          nameBnSnapshot: 'কাচ্চি',
+          unitPrice: total,
+          quantity: 1,
+          spicyOptionId: null,
+          spicyLabelSnapshot: null,
+          specialNote: null,
+          estimatedMinutes: 15,
+          estimatedReadyAt: new Date(),
+          addOns: [],
+        },
+      ],
+    });
   }
 
   const as = (who: Seat) => ({ [SESSION_TOKEN_HEADER]: who.token });
@@ -539,8 +571,9 @@ describe('games: settings toggles and prize abuse limits', () => {
   });
 
   it('GAME-16 issues one prize coupon per win, then stops at the daily limit', async () => {
-    const winner = await seat();
-    const loser = await seat();
+    const winner = await seat('winner-tablet');
+    await placeOrder(winner);
+    const loser = await seat('loser-tablet');
 
     const winOne = async (): Promise<void> => {
       const created = await request(ctx.server)
@@ -579,9 +612,12 @@ describe('games: settings toggles and prize abuse limits', () => {
       discountType: 'PERCENT',
       discountValue: '15.00',
       issuedToTableId: winner.tableId,
+      issuedToSessionId: winner.sessionId,
+      minBillAmount: '500.00',
+      maxDiscountAmount: '200.00',
       redeemedAt: null,
     });
-    expect(coupons[0]!.code).toMatch(/^GAME-[A-Z2-9]{6}$/);
+    expect(coupons[0]!.code).toMatch(/^GIFT-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
     expect(coupons[0]!.validTo!.getTime()).toBeGreaterThan(Date.now());
 
     // The same table wins again the same day: no second coupon.

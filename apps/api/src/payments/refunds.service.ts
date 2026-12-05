@@ -103,6 +103,33 @@ export class RefundsService {
 
     await this.adjustBill(payment, amount);
 
+    // A refunded visit must not keep a prize discount it did not end up paying for.
+    // The coupon is voided here and never becomes reusable, so the same code can't
+    // be presented again after the refund.
+    const reversedCoupon = await this.db.coupons.reverseForBill(payment.billId, new Date());
+    if (reversedCoupon) {
+      await this.audit.record({
+        action: 'bill.coupon.reversed',
+        entity: 'Coupon',
+        entityId: reversedCoupon.id,
+        before: { redeemedAt: reversedCoupon.redeemedAt, redeemedOnBillId: payment.billId },
+        after: { reversedAt: reversedCoupon.reversedAt },
+        metadata: {
+          billId: payment.billId,
+          paymentId,
+          refundId: refund.id,
+          couponCode: reversedCoupon.code,
+          reason,
+        },
+        actorId: actor.id,
+      });
+      this.bus.publish({
+        room: STAFF_ROOM,
+        event: 'bill.coupon_reversed',
+        payload: { billId: payment.billId, couponId: reversedCoupon.id },
+      });
+    }
+
     await this.audit.record({
       action: 'refund.processed',
       entity: 'Payment',

@@ -18,6 +18,7 @@ import { RolesGuard } from './security/roles.guard';
 import { StepUpGuard } from './security/step-up.guard';
 import { AnalyticsModule } from './analytics/analytics.module';
 import { GamesModule } from './games/games.module';
+import { PrizesModule } from './prizes/prizes.module';
 import { SettingsModule } from './settings/settings.module';
 import { TrafficModule } from './traffic/traffic.module';
 import { FloorModule } from './floor/floor.module';
@@ -67,6 +68,7 @@ const globalGuards: Provider[] = [
     ReconciliationModule,
     ReviewsModule,
     GamesModule,
+    PrizesModule,
     AnalyticsModule,
     RealtimeModule,
     UploadsModule,

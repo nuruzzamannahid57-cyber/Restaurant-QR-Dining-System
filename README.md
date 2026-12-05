@@ -5,7 +5,7 @@ A production-ready, mobile-first QR dining platform for a single restaurant: gue
 and pay the bill (bKash / Nagad / Rocket, card or bank via SSLCommerz or aamarPay, or cash), and leave a moderated
 review. Staff get a kitchen display, waiter console, cashier console and an admin back office.
 
-Currency: **BDT (৳)** · Languages: **English + বাংলা** · Status: **Step 6 (games + analytics backend) — awaiting approval**
+Currency: **BDT (৳)** · Languages: **English + বাংলা** · Status: **Step 7 (web apps) — in progress**
 
 ## What exists right now
 
@@ -17,16 +17,19 @@ Currency: **BDT (৳)** · Languages: **English + বাংলা** · Status: *
 | Auth: argon2id, mandatory TOTP for **every** staff role with an enrolment grace window, pinned-alg JWT (10 min), rotating refresh with reuse detection, `__Host-` cookies, CSRF double-submit, step-up re-auth | Email (Nodemailer/Resend), PDF bills                                                     |
 | RBAC with a CI-enforced authorization matrix, staff administration, restaurant settings, hash-chained audit log                                                                                                | Socket.IO gateway                                                                        |
 | Venue-aware rate limiting (a restaurant is never blocked as a whole), structured logs with scrubbing, security headers                                                                                         | Customer PWA, kitchen/waiter/cashier/admin screens (steps 7–9)                           |
-| Games (4 server-authoritative engines, preset reactions only, daily leaderboard, prize coupons) and ADMIN analytics (DoD/MoM/YoY in integer paisa, peak hours, turnover, ratings, CSV/XLSX export)             | UI for either                                                                            |
+| Games (4 server-authoritative engines, preset reactions only, daily leaderboard) and ADMIN analytics (DoD/MoM/YoY in integer paisa, peak hours, turnover, ratings, CSV/XLSX export)                            | UI for either                                                                            |
+| Prize coupons hardened before launch: visit-bound, device-checked, hard-capped in paisa, daily count/value budget with an 80 % alert, reversed by refund (D-44)                                                | Prizes stay switched off until their UI ships                                            |
 | CI (lint, typecheck, unit + e2e, migrations on real Postgres, CodeQL, Semgrep, gitleaks, npm audit, Trivy, SBOM), Dockerfile, seed script                                                                      |                                                                                          |
 
-354 tests across 41 suites (2 suites skipped locally: the ClamAV and PostgreSQL-only ones), 7 skipped.
+374 tests across 43 suites (2 suites skipped locally: the ClamAV and PostgreSQL-only ones), 7 skipped.
 
 The API now covers the whole guest and staff backend: floor/sessions, bilingual menu, multi-round
 ordering with ETA, kitchen display, billing and payments (cash, bKash/Nagad/Rocket via SSLCommerz or
 aamarPay, refunds, e-bill by email), reviews, **table-vs-table games** and **admin analytics with
-formula-injection-safe exports**. See [docs/decisions.md](docs/decisions.md) D-36…D-43 for the
-reasoning behind the last two steps.
+formula-injection-safe exports**. Prize coupons are built but switched off: they pay out only to a
+visit that ordered, from a player on a different device, inside a daily count-and-value budget, and
+are capped in paisa. See [docs/decisions.md](docs/decisions.md) D-36…D-44 for the reasoning behind
+the last steps.
 
 ## Docs
 
@@ -143,10 +146,10 @@ Go-live requires an independent penetration test — see
 1. ✅ Architecture + ERD + Prisma schema + security design (approved)
 2. ✅ REST + WebSocket API specification (approved)
 3. ✅ Backend foundation: monorepo, config, Prisma, auth/RBAC, users, settings, audit, rate limiting, CI, Docker ← **current gate**
-4. ✅ Backend modules: tables/QR → menu → sessions/orders/ETA → waiter calls → billing/payments → reviews → games → analytics ← **current gate**
-5. Customer PWA
-6. Kitchen / waiter / cashier screens
-7. Admin screens
+4. ✅ Backend modules: tables/QR → menu → sessions/orders/ETA → waiter calls → billing/payments → reviews → games → analytics
+5. ✅ Prize hardening: visit-bound, capped, budgeted, reversible coupons (D-44)
+6. ➡️ Web apps: customer PWA → kitchen / waiter / cashier → admin ← **current gate**
+7. (was admin screens — folded into step 6 of this list)
 8. Seed data (10 tables, 30 items, analytics orders) + end-to-end tests
 9. Deployment runbook, QR printing, captive-portal WiFi setup
 

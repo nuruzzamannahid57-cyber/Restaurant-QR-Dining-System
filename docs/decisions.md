@@ -678,3 +678,44 @@ games suite surfaced this as `429`s across unrelated tables. `table_session` has
 `X-Table-Session` header (never the raw token) and budgets per seating: one table cannot
 exhaust another's allowance, and a new seating starts clean. It is used by every guest game
 route, and by nothing else.
+
+## D-44 — A prize is a visit-bound, capped, budgeted coupon
+
+Prizes were the one place where the system handed out money on the basis of a game result, so
+they were shipped **off** and hardened before they could ever be switched on. Four properties
+carry the design:
+
+- **A prize needs a visit, not just a win.** The winning session must have at least one
+  non-cancelled order, and every player in the room must be on a different, identified device
+  fingerprint. Two empty tables win-trading a rematch, or one guest playing both seats from one
+  phone, now earn nothing (`PRIZE-01`, `PRIZE-02`) — those were the two cheapest ways to print
+  coupons. Missing fingerprints fail closed rather than open.
+- **The coupon belongs to the session, not the table.** `issuedToSessionId` is checked on every
+  redemption, so a leftover prize cannot be spent on the next party at the same table. The
+  policy is snapshotted onto the coupon at issue time (`minBillAmount`, `maxDiscountAmount`,
+  `discountType`, `discountValue`): changing settings later cannot inflate a coupon already in a
+  guest's hand, and redemption needs to read nothing but the coupon. Defaults are ৳500 minimum
+  bill, ৳200 hard cap.
+- **The discount is integer paisa, computed server-side, inside the bill's transaction.** The
+  percentage is applied to the subtotal, then capped, then floored at the subtotal — never the
+  other way round, so a "50 % off" coupon on a ৳1 000 bill takes ৳200, not ৳500. The claim is a
+  predicate the database evaluates (`redeemedAt IS NULL AND reversedAt IS NULL AND isActive`),
+  so two tills holding the same code produce one discount and one 409. One coupon per bill,
+  non-stackable, audited as `bill.coupon.redeemed`.
+- **The budget is checked and consumed in one serialised step.** The restaurant's day has a
+  count **and** a value budget (`gamePrizeDailyBudgetCount`, `gamePrizeDailyBudgetAmount`), and
+  each coupon is counted at its own maximum discount — the meter reports worst-case exposure,
+  never less. Issue runs in a single interactive transaction (Prisma) or under the in-memory
+  driver's prize mutex, so concurrent rooms cannot both spend the last slot (`PRIZE-04`); the
+  unique index on `issuedForRoomId` is the backstop for a retried transaction. At
+  `gamePrizeBudgetAlertPercent` (default 80 %) the staff room receives `prize.budget_alert` and
+  an audit row is written; an exhausted budget emits `prize.budget_exhausted` and issues nothing.
+- **A refund reverses, not restores.** Refunding a payment voids the coupon that bill consumed
+  (`reversedAt`, `isActive = false`, audited `bill.coupon.reversed`). A reversed coupon is dead:
+  it cannot be presented again, even on a bill that is somehow reopened (`PRIZE-07`).
+
+New surface: `POST /bills/coupon` (guest, 8 per IP per 5 minutes), `POST /staff/bills/{id}/coupon`
+(`CASHIER`/`ADMIN`, `DISCOUNT` step-up), `GET /admin/prizes/budget`. New error codes:
+`COUPON_NOT_FOUND`, `COUPON_NOT_YOURS`, `COUPON_ALREADY_USED`, `COUPON_EXPIRED`,
+`COUPON_MIN_BILL_NOT_MET`. Codes are `GIFT-XXXX-XXXX` over the look-alike-free alphabet
+(32⁸ ≈ 1.1 × 10¹²), so guessing is not a threat model but rate limiting still bounds the oracle.
