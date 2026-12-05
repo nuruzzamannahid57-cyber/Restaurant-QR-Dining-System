@@ -719,3 +719,58 @@ New surface: `POST /bills/coupon` (guest, 8 per IP per 5 minutes), `POST /staff/
 `COUPON_NOT_FOUND`, `COUPON_NOT_YOURS`, `COUPON_ALREADY_USED`, `COUPON_EXPIRED`,
 `COUPON_MIN_BILL_NOT_MET`. Codes are `GIFT-XXXX-XXXX` over the look-alike-free alphabet
 (32⁸ ≈ 1.1 × 10¹²), so guessing is not a threat model but rate limiting still bounds the oracle.
+
+## D-45 — The web apps: one origin, no tokens in storage, no HTML from strings
+
+Step 7 is two products in one Next.js application: a mobile-first guest PWA at
+`/t/{token}` and the staff consoles at `/staff/*` and `/admin/*`. The decisions that
+shaped it:
+
+- **The browser only ever talks to its own origin.** `next.config.ts` rewrites
+  `/api/*` to the API's server-side `API_ORIGIN`, so the API host is never in the
+  bundle, the staff refresh cookie and the CSRF cookie are first-party, and a phone
+  on the guest Wi-Fi needs one hostname. There is no CORS exemption to get wrong.
+- **A nonce CSP, not a promise.** `middleware.ts` mints a nonce per document and
+  sends `script-src 'self' 'nonce-…' 'strict-dynamic'` with `object-src 'none'`,
+  `frame-ancestors 'none'`, `base-uri 'self'` and `form-action 'self'`; the root
+  layout reads the nonce so Next stamps its own bootstrap scripts with it. There is
+  no `'unsafe-inline'` on scripts, and `e2e/security.spec.ts` asserts the policy in a
+  real browser. `style-src` keeps `'unsafe-inline'` **only** for Next's streamed
+  critical CSS — documented, not hidden.
+- **Tokens where they cannot be lifted in bulk.** The guest's session token is
+  `sessionStorage` (per tab, per visit) and is stripped from the address bar with
+  `history.replaceState` on first paint; `Referrer-Policy: no-referrer` closes the
+  second leak. The staff access token is a module variable — never `localStorage`,
+  never a cookie the page can read — and the long-lived refresh token is an
+  HttpOnly `__Host-` cookie scoped to `/auth`. ESLint bans `localStorage` outright
+  in the web app, and the e2e suite asserts it stays empty.
+- **Text is text.** No `dangerouslySetInnerHTML` anywhere (also banned by lint);
+  reviews, dish names and notes render through JSX. The analytics export's hostile
+  dish name (`=cmd|'/c calc'!A0`) is used as an e2e fixture for exactly this.
+- **The sticker-swap defence is on screen.** The verified restaurant name and table
+  number come from `GET /t/{token}` and are shown on every guest screen — repeated
+  above the payment buttons, where a swapped sticker would otherwise cost the guest
+  real money.
+- **Ordering tolerates a dead network.** The cart is a pure reducer persisted in
+  `sessionStorage`; a failed `POST /orders` goes into an outbox with an idempotency
+  key minted once, flushed when connectivity returns, so a retry is the _same_
+  request and cannot double the food. A rejected order stops the queue and is shown
+  to the guest rather than retried forever.
+- **Polling, honestly labelled.** Step 7 polls: 2 s in a game room, 5 s in the
+  kitchen, 8 s for the order tracker, paused while the tab is hidden. A socket
+  upgrade is a step-8 item; what matters now is that no screen ever invents a state
+  the server has not sent.
+- **Bilingual by test, not by hope.** The dictionary has an `en` and a `bn` column
+  and `i18n.test.ts` fails if any key lacks Bangla or if the two columns are
+  identical. Money is formatted from integer paisa in both locales, so ৳১,২৫০ and
+  ৳1,250 are the same number.
+- **Accessibility is in the component, not the process.** Native `<dialog>` for the
+  dish sheet (focus trap and Escape for free), 48 px tap targets, visible focus
+  rings, `aria-pressed` chips, `aria-live` for quantity and status, a skip link,
+  table captions, and `prefers-reduced-motion` honoured.
+- **Tests ship with the screens.** 20 Vitest tests cover the money/cart/outbox/i18n
+  rules and the menu component (bilingual render, unavailable dishes, filtering);
+  Playwright drives scan → order → kitchen → pay → review and the three browser
+  security properties. Playwright needs both servers and is run locally
+  (`npm run test:e2e:web`); wiring it into CI belongs to the deployment step, with
+  a seeded database.

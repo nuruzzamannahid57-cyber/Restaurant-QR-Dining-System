@@ -15,11 +15,15 @@ export default tseslint.config(
   {
     ignores: [
       '**/dist/**',
+      '**/.next/**',
       '**/node_modules/**',
       '**/coverage/**',
       '**/*.config.js',
       '**/*.config.mjs',
       'apps/api/prisma/migrations/**',
+      '**/playwright-report/**',
+      'apps/web/next-env.d.ts',
+      '**/test-results/**',
     ],
   },
   js.configs.recommended,
@@ -114,6 +118,45 @@ export default tseslint.config(
           ],
         },
       ],
+    },
+  },
+  {
+    // ── web app (step 7) ─────────────────────────────────────────────────
+    // React is not in the root dependency graph on purpose (no UI framework), so
+    // the guardrails here are the ones that matter for a browser bundle: no inline
+    // HTML, no tokens in localStorage, no `any` on API payloads.
+    files: ['apps/web/**/*.{ts,tsx}'],
+    languageOptions: {
+      globals: { ...globals.browser, ...globals.es2022 },
+      parserOptions: { ecmaVersion: 2023, sourceType: 'module', ecmaFeatures: { jsx: true } },
+    },
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "Property[key.name='dangerouslySetInnerHTML']",
+          message: 'No inline HTML: render text, not markup (B2).',
+        },
+        {
+          selector: "Identifier[name='localStorage']",
+          message:
+            'Never store credentials or state in localStorage: tokens live in memory/sessionStorage (B4).',
+        },
+        {
+          selector: "CallExpression[callee.name='eval']",
+          message: 'eval() is never acceptable in a bundle.',
+        },
+      ],
+      '@typescript-eslint/no-explicit-any': 'error',
+      'no-console': ['error', { allow: ['error', 'warn'] }],
+    },
+  },
+  {
+    files: ['apps/web/**/*.{test,spec}.{ts,tsx}', 'apps/web/e2e/**/*.ts'],
+    languageOptions: { globals: { ...globals.node, ...globals.jest, ...globals.browser } },
+    rules: {
+      '@typescript-eslint/no-explicit-any': 'off',
+      '@typescript-eslint/no-non-null-assertion': 'off',
     },
   },
   {

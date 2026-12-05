@@ -4,3 +4,8 @@ coverage
 package-lock.json
 apps/api/prisma/migrations
 docs/openapi.yaml
+
+apps/web/.next
+apps/web/playwright-report
+apps/web/test-results
+apps/web/next-env.d.ts

@@ -5,7 +5,7 @@ A production-ready, mobile-first QR dining platform for a single restaurant: gue
 and pay the bill (bKash / Nagad / Rocket, card or bank via SSLCommerz or aamarPay, or cash), and leave a moderated
 review. Staff get a kitchen display, waiter console, cashier console and an admin back office.
 
-Currency: **BDT (৳)** · Languages: **English + বাংলা** · Status: **Step 7 (web apps) — in progress**
+Currency: **BDT (৳)** · Languages: **English + বাংলা** · Status: **Step 7 (web apps) — awaiting approval**
 
 ## What exists right now
 
@@ -21,7 +21,9 @@ Currency: **BDT (৳)** · Languages: **English + বাংলা** · Status: *
 | Prize coupons hardened before launch: visit-bound, device-checked, hard-capped in paisa, daily count/value budget with an 80 % alert, reversed by refund (D-44)                                                | Prizes stay switched off until their UI ships                                            |
 | CI (lint, typecheck, unit + e2e, migrations on real Postgres, CodeQL, Semgrep, gitleaks, npm audit, Trivy, SBOM), Dockerfile, seed script                                                                      |                                                                                          |
 
-374 tests across 43 suites (2 suites skipped locally: the ClamAV and PostgreSQL-only ones), 7 skipped.
+396 tests: 376 in 44 API suites (2 skipped locally — the ClamAV and PostgreSQL-only ones — with 7
+tests skipped) and 20 web tests across 6 Vitest files. Playwright E2E specs ship with the app and run
+with `npm run test:e2e:web`.
 
 The API now covers the whole guest and staff backend: floor/sessions, bilingual menu, multi-round
 ordering with ETA, kitchen display, billing and payments (cash, bKash/Nagad/Rocket via SSLCommerz or
@@ -141,6 +143,32 @@ address, every IP-keyed control is replaced by a table/device key for addresses 
 Go-live requires an independent penetration test — see
 [security-checklist.md](docs/security-checklist.md).
 
+## The web apps (step 7)
+
+`apps/web` is a Next.js 15 App Router application in two halves, served from one origin:
+
+| Half      | Routes                                                                                    | What it does                                                                                                                                                                                 |
+| --------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Guest PWA | `/t/{token}` → `menu`, `cart`, `orders`, `bill`, `pay`, `review`, `games`, `games/{code}` | Scan → seating PIN → bilingual menu with spice levels and add-ons → cart (offline-tolerant) → live order tracking with waiting time → waiter call → bill with prize code → payment → review. |
+| Staff     | `/staff/login`, `/staff/kitchen`, `/staff/waiter`, `/staff/cashier`                       | Kitchen queue (big targets, ticket age, one-tap advance), floor calls and seating requests, cashier floor grid with the bill and cash confirmation under a step-up token.                    |
+| Admin     | `/admin`, `/admin/menu`, `/admin/users`, `/admin/settings`, `/admin/reviews`              | Revenue and AOV with day-over-day change, prize-budget meter, menu availability toggles, staff list, prize/VAT settings behind a step-up, review moderation.                                 |
+
+Run it locally:
+
+```bash
+npm ci
+npm run build -w @qrdining/shared
+npm run db:seed            # or PERSISTENCE=memory for a throwaway instance
+npm run dev:web            # http://localhost:3000, proxying /api to API_ORIGIN (default :3001)
+```
+
+Security properties the app is built to (and the Playwright suite asserts): nonce-based CSP without
+`script-src 'unsafe-inline'`, no `dangerouslySetInnerHTML` anywhere, all user text rendered as text,
+CSRF token on every mutation, no tokens in `localStorage`, no secrets in the client bundle, the
+session token moved out of the address bar on first paint with `Referer` suppressed, and the verified
+restaurant name + table number shown above the payment buttons. Details in
+[docs/decisions.md](docs/decisions.md) D-45.
+
 ## Build order
 
 1. ✅ Architecture + ERD + Prisma schema + security design (approved)
@@ -148,8 +176,8 @@ Go-live requires an independent penetration test — see
 3. ✅ Backend foundation: monorepo, config, Prisma, auth/RBAC, users, settings, audit, rate limiting, CI, Docker ← **current gate**
 4. ✅ Backend modules: tables/QR → menu → sessions/orders/ETA → waiter calls → billing/payments → reviews → games → analytics
 5. ✅ Prize hardening: visit-bound, capped, budgeted, reversible coupons (D-44)
-6. ➡️ Web apps: customer PWA → kitchen / waiter / cashier → admin ← **current gate**
-7. (was admin screens — folded into step 6 of this list)
+6. ✅ Web apps: guest PWA, kitchen / waiter / cashier consoles, admin back office ← **current gate**
+7. ⏸️ Deployment hardening, pen-test preparation, launch checklist (awaiting approval)
 8. Seed data (10 tables, 30 items, analytics orders) + end-to-end tests
 9. Deployment runbook, QR printing, captive-portal WiFi setup
 

@@ -13,12 +13,14 @@
     "apps/web"
   ],
   "scripts": {
-    "build": "npm run build -w @qrdining/shared && npm run build -w @qrdining/api",
+    "build": "npm run build -w @qrdining/shared && npm run build -w @qrdining/api && npm run build -w @qrdining/web",
+    "dev:web": "npm run dev -w @qrdining/web",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
-    "typecheck": "npm run typecheck -w @qrdining/shared && npm run typecheck -w @qrdining/api",
-    "test": "npm run build -w @qrdining/shared && npm run test -w @qrdining/api",
+    "typecheck": "npm run typecheck -w @qrdining/shared && npm run typecheck -w @qrdining/api && npm run typecheck -w @qrdining/web",
+    "test": "npm run build -w @qrdining/shared && npm run test -w @qrdining/api && npm run test -w @qrdining/web",
     "test:e2e": "npm run build -w @qrdining/shared && npm run test:e2e -w @qrdining/api",
+    "test:e2e:web": "npm run test:e2e -w @qrdining/web",
     "verify": "npm run lint && npm run typecheck && npm run test",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

@@ -2001,6 +2001,48 @@ paths:
       x-rate-limit: { burst: 30, window: 1m, scope: account }
       x-audit: bill.coupon.redeemed
 
+  /staff/tables/{id}/bill:
+    get:
+      operationId: getTableBill
+      tags: [Billing]
+      summary: The open bill of a table's current visit, with its payments
+      description: |-
+        The cashier console works table-first — "table 4 has asked for the bill" — and
+        needs the payments attached to confirm a cash payment, because the payment id
+        is otherwise only known to the guest's phone. Read-only; a table with no open
+        visit answers `SESSION_INVALID`.
+      security: [{ staffCookie: [] }]
+      parameters:
+        - $ref: '#/components/parameters/UuidPath'
+      responses:
+        '200':
+          description: The bill and its payment attempts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [bill, payments]
+                properties:
+                  bill: { $ref: '#/components/schemas/Bill' }
+                  payments:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        method: { type: string }
+                        status: { type: string }
+                        amount: { $ref: '#/components/schemas/Money' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: The table has no open visit (`SESSION_INVALID`) or nothing has been ordered (`BILL_EMPTY`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+      x-roles: [CASHIER, ADMIN]
+      x-rate-limit: { burst: 120, window: 1m, scope: account }
+
   /admin/prizes/budget:
     get:
       operationId: getPrizeBudget

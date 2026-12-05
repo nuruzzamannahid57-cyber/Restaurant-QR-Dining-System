@@ -87,6 +87,28 @@ jobs:
           CLAMAV_PORT: '3310'
         run: npm run test -w @qrdining/api -- --testPathPattern uploads-clamav
 
+  web:
+    name: web · typecheck, unit, production build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build -w @qrdining/shared
+      - name: Typecheck
+        run: npm run typecheck -w @qrdining/web
+      - name: Unit and component tests
+        run: npm run test -w @qrdining/web
+      # `next build` runs the production CSP path, which is where a nonce that
+      # accidentally needs 'unsafe-inline' would fail to compile its own scripts.
+      - name: Production build
+        run: npm run build -w @qrdining/web
+
   database:
     name: migrations · seed (PostgreSQL 16)
     runs-on: ubuntu-latest

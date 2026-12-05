@@ -349,7 +349,7 @@ describe('prizes: issue gates, budgets, redemption and reversal', () => {
       .post('/payments')
       .set(as(winnerSeat))
       .set('X-Forwarded-For', uniqueIp())
-      .set('Idempotency-Key', `idem_${Math.random().toString(36).slice(2)}`)
+      .set('Idempotency-Key', `idem_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`)
       .send({ method: 'CASH' })
       .expect(201);
     await request(ctx.server)

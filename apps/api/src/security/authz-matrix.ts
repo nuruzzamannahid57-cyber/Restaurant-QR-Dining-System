@@ -384,6 +384,13 @@ export const AUTHORIZATION_MATRIX: readonly RouteRule[] = [
     rateLimit: 'staff.bill_close',
   },
   {
+    method: 'GET',
+    path: '/staff/tables/:id/bill',
+    access: 'staff',
+    roles: ['CASHIER', 'ADMIN'],
+    rateLimit: 'staff.table_bill',
+  },
+  {
     method: 'POST',
     path: '/bills/coupon',
     access: 'public',
