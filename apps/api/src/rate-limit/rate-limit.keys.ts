@@ -7,6 +7,8 @@ export interface RateLimitIdentity {
   readonly account?: string | null;
   /** Refresh-token session identifier (already a hash). */
   readonly sessionKey?: string | null;
+  /** Guest table session (already the session token's hash). */
+  readonly tableSessionKey?: string | null;
   readonly deviceId?: string | null;
   readonly tableId?: string | null;
 }
@@ -41,6 +43,10 @@ export function resolveRateLimitKey(scope: RateLimitScope, identity: RateLimitId
       return `user:${component(identity.userId)}`;
     case 'table':
       return `table:${component(identity.tableId)}`;
+    case 'table_session':
+      // A guest has no refresh cookie, so per-session budgeting has to key on the
+      // table session itself — the one credential every guest request carries.
+      return `table_session:${component(identity.tableSessionKey)}`;
     case 'device_table':
       // Venue traffic is keyed by device + table so one tablet cannot exhaust a
       // table's budget for the next guest, and one address is never the unit.

@@ -44,6 +44,18 @@ import {
   WaiterCallRow,
 } from './step4.types';
 import {
+  CouponCreateData,
+  CouponRow,
+  GameCreateData,
+  GameMoveCreateData,
+  GameMoveRow,
+  GamePlayerCreateData,
+  GamePlayerRow,
+  GameRoomCreateData,
+  GameRoomRow,
+  GameRow,
+} from './games.types';
+import {
   AuditAppendData,
   AuditLogRow,
   MfaRecoveryCodeRow,
@@ -109,6 +121,11 @@ export class MemoryDb implements Db {
   private readonly uploadRows = new Map<string, UploadRow>();
   private readonly billRows = new Map<string, BillRow>();
   private readonly paymentRows = new Map<string, PaymentRow>();
+  private readonly gameRows = new Map<string, GameRow>();
+  private readonly gameRoomRows = new Map<string, GameRoomRow>();
+  private readonly gamePlayerRows = new Map<string, GamePlayerRow>();
+  private readonly gameMoveRows = new Map<string, GameMoveRow>();
+  private readonly couponRows = new Map<string, CouponRow>();
   private readonly webhookRows: ProcessedWebhookRow[] = [];
   private settingsRow: SettingsRow;
   private auditSeq = 0n;
@@ -1017,6 +1034,197 @@ export class MemoryDb implements Db {
   readonly bills = this.billsApi;
   readonly refunds = this.refundsApi;
   readonly billEmails = this.billEmailsApi;
+  readonly gamesApi = {
+    list: async (): Promise<GameRow[]> =>
+      [...this.gameRows.values()]
+        .sort((left, right) => left.sortOrder - right.sortOrder)
+        .map(clone),
+    byCode: async (code: string): Promise<GameRow | null> =>
+      clone([...this.gameRows.values()].find((row) => row.code === code)),
+    create: async (data: GameCreateData): Promise<GameRow> => {
+      const row: GameRow = { ...data, id: randomUUID() };
+      this.gameRows.set(row.id, row);
+      return clone(row);
+    },
+    update: async (id: string, patch: Partial<Omit<GameRow, 'id' | 'code'>>): Promise<GameRow> => {
+      const row = this.gameRows.get(id);
+      if (!row) throw new DatabaseNotFound('Game');
+      Object.assign(row, patch);
+      return clone(row);
+    },
+  };
+
+  readonly gameRoomsApi = {
+    create: async (data: GameRoomCreateData): Promise<GameRoomRow> => {
+      const row: GameRoomRow = {
+        ...data,
+        status: data.status ?? 'OPEN',
+        winnerTableId: null,
+        startedAt: data.startedAt ?? null,
+        endedAt: data.endedAt ?? null,
+        id: randomUUID(),
+        createdAt: new Date(),
+      };
+      this.gameRoomRows.set(row.id, row);
+      return clone(row);
+    },
+    byCode: async (code: string): Promise<GameRoomRow | null> =>
+      clone([...this.gameRoomRows.values()].find((row) => row.code === code)),
+    byId: async (id: string): Promise<GameRoomRow | null> => clone(this.gameRoomRows.get(id)),
+    countActiveByTable: async (tableId: string): Promise<number> =>
+      [...this.gameRoomRows.values()].filter(
+        (row) =>
+          row.hostTableId === tableId && (row.status === 'OPEN' || row.status === 'IN_PROGRESS'),
+      ).length,
+    listByTable: async (tableId: string, limit: number): Promise<GameRoomRow[]> =>
+      [...this.gameRoomRows.values()]
+        .filter((row) => row.hostTableId === tableId)
+        .sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime())
+        .slice(0, limit)
+        .map(clone),
+    update: async (
+      id: string,
+      patch: Partial<Omit<GameRoomRow, 'id' | 'createdAt'>>,
+    ): Promise<GameRoomRow> => {
+      const row = this.gameRoomRows.get(id);
+      if (!row) throw new DatabaseNotFound('GameRoom');
+      Object.assign(row, patch, { updatedAt: new Date() });
+      return clone(row);
+    },
+    listStale: async (before: Date, limit: number): Promise<GameRoomRow[]> =>
+      [...this.gameRoomRows.values()]
+        .filter(
+          (row) =>
+            (row.status === 'OPEN' || row.status === 'IN_PROGRESS') &&
+            (row.updatedAt ?? row.createdAt) < before,
+        )
+        .slice(0, limit)
+        .map(clone),
+    listFinishedBetween: async (from: Date, to: Date): Promise<GameRoomRow[]> =>
+      [...this.gameRoomRows.values()]
+        .filter(
+          (row) =>
+            row.status === 'FINISHED' && row.endedAt && row.endedAt >= from && row.endedAt <= to,
+        )
+        .map(clone),
+  };
+
+  readonly gamePlayersApi = {
+    create: async (data: GamePlayerCreateData): Promise<GamePlayerRow> => {
+      const row: GamePlayerRow = {
+        ...data,
+        score: data.score ?? 0,
+        result: data.result ?? 'NONE',
+        joinedAt: data.joinedAt ?? new Date(),
+        leftAt: null,
+        id: randomUUID(),
+      };
+      this.gamePlayerRows.set(row.id, row);
+      return clone(row);
+    },
+    byRoomAndTable: async (roomId: string, tableId: string): Promise<GamePlayerRow | null> =>
+      clone(
+        [...this.gamePlayerRows.values()].find(
+          (row) => row.roomId === roomId && row.tableId === tableId,
+        ),
+      ),
+    listByRoom: async (roomId: string): Promise<GamePlayerRow[]> =>
+      [...this.gamePlayerRows.values()]
+        .filter((row) => row.roomId === roomId)
+        .sort((left, right) => left.joinedAt.getTime() - right.joinedAt.getTime())
+        .map(clone),
+    listByRooms: async (roomIds: readonly string[]): Promise<GamePlayerRow[]> =>
+      [...this.gamePlayerRows.values()].filter((row) => roomIds.includes(row.roomId)).map(clone),
+    update: async (
+      id: string,
+      patch: Partial<Omit<GamePlayerRow, 'id' | 'roomId' | 'tableId'>>,
+    ): Promise<GamePlayerRow> => {
+      const row = this.gamePlayerRows.get(id);
+      if (!row) throw new DatabaseNotFound('GamePlayer');
+      Object.assign(row, patch);
+      return clone(row);
+    },
+  };
+
+  readonly gameMovesApi = {
+    create: async (data: GameMoveCreateData): Promise<GameMoveRow> => {
+      const row: GameMoveRow = {
+        ...data,
+        createdAt: data.createdAt ?? new Date(),
+        id: randomUUID(),
+      };
+      this.gameMoveRows.set(row.id, row);
+      return clone(row);
+    },
+    listByRoom: async (roomId: string): Promise<GameMoveRow[]> =>
+      [...this.gameMoveRows.values()]
+        .filter((row) => row.roomId === roomId)
+        .sort((left, right) => left.moveNumber - right.moveNumber)
+        .map(clone),
+    countByRoom: async (roomId: string): Promise<number> =>
+      [...this.gameMoveRows.values()].filter((row) => row.roomId === roomId).length,
+  };
+
+  readonly couponsApi = {
+    create: async (data: CouponCreateData): Promise<CouponRow> => {
+      const row: CouponRow = { ...data, createdAt: data.createdAt ?? new Date(), id: randomUUID() };
+      this.couponRows.set(row.id, row);
+      return clone(row);
+    },
+    byCode: async (code: string): Promise<CouponRow | null> =>
+      clone([...this.couponRows.values()].find((row) => row.code === code)),
+    listByTable: async (tableId: string): Promise<CouponRow[]> =>
+      [...this.couponRows.values()]
+        .filter((row) => row.issuedToTableId === tableId)
+        .sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime())
+        .map(clone),
+    countIssuedToTableSince: async (tableId: string, since: Date): Promise<number> =>
+      [...this.couponRows.values()].filter(
+        (row) => row.issuedToTableId === tableId && (row.issuedAt ?? row.createdAt) >= since,
+      ).length,
+  };
+
+  readonly analyticsApi = {
+    ordersBetween: async (from: Date, to: Date): Promise<OrderWithItems[]> =>
+      [...this.orderRows.values()]
+        .filter((row) => row.placedAt >= from && row.placedAt <= to)
+        .map((row) => this.withItems(row)),
+    paymentsSettledBetween: async (from: Date, to: Date): Promise<PaymentRow[]> =>
+      [...this.paymentRows.values()]
+        .filter(
+          (row) =>
+            row.status === 'SUCCESS' &&
+            row.paidAt !== null &&
+            row.paidAt >= from &&
+            row.paidAt <= to,
+        )
+        .map(clone),
+    refundsProcessedBetween: async (from: Date, to: Date): Promise<RefundRow[]> =>
+      [...this.refundRows.values()]
+        .filter(
+          (row) =>
+            row.status === 'PROCESSED' &&
+            row.processedAt !== null &&
+            row.processedAt >= from &&
+            row.processedAt <= to,
+        )
+        .map(clone),
+    sessionsBetween: async (from: Date, to: Date): Promise<SessionRow[]> =>
+      [...this.sessionRows.values()]
+        .filter((row) => row.startedAt >= from && row.startedAt <= to)
+        .map(clone),
+    reviewsBetween: async (from: Date, to: Date): Promise<ReviewRow[]> =>
+      [...this.reviewRows.values()]
+        .filter((row) => row.createdAt >= from && row.createdAt <= to)
+        .map(clone),
+  };
+
+  readonly games = this.gamesApi;
+  readonly gameRooms = this.gameRoomsApi;
+  readonly gamePlayers = this.gamePlayersApi;
+  readonly gameMoves = this.gameMovesApi;
+  readonly coupons = this.couponsApi;
+  readonly analytics = this.analyticsApi;
   readonly reviews = this.reviewsApi;
   readonly reconciliation = this.reconciliationApi;
   readonly payments = this.paymentsApi;

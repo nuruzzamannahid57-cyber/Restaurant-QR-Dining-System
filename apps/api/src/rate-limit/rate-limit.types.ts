@@ -8,10 +8,19 @@
  *  - `session_ip`    refresh session **and** address
  *  - `user`          authenticated user id
  *  - `table`         dining table (step 4)
+ *  - `table_session` guest table session, keyed by the session-token hash (step 6)
  *  - `device_table`  table + first-party device id, used for venue traffic (D-25)
  */
 export type RateLimitScope =
-  'ip' | 'account' | 'account_ip' | 'session_ip' | 'session' | 'user' | 'table' | 'device_table';
+  | 'ip'
+  | 'account'
+  | 'account_ip'
+  | 'session_ip'
+  | 'session'
+  | 'user'
+  | 'table'
+  | 'table_session'
+  | 'device_table';
 
 export interface RateLimitRule {
   readonly scope: RateLimitScope;

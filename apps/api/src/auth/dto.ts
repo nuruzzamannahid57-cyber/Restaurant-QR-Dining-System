@@ -45,6 +45,7 @@ export const stepUpPurposeSchema = z.enum([
   'SETTINGS',
   'CASH_CONFIRM',
   'AUDIT_EXPORT',
+  'ANALYTICS_EXPORT',
 ]);
 
 export const stepUpSchema = z

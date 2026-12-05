@@ -90,6 +90,11 @@ export interface SettingsRow {
   wifiSecurity: string;
   wifiHidden: boolean;
   gamesEnabled: boolean;
+  gamePrizesEnabled: boolean;
+  gamePrizeWinsPerDay: number;
+  gamePrizeDiscountType: 'PERCENT' | 'FLAT';
+  /** A decimal money string: the coupon's value, in the same shape as every other amount. */
+  gamePrizeDiscountValue: string;
   reviewsAutoPublish: boolean;
   sessionTtlMinutes: number;
   bookingAutoReleaseMinutes: number;

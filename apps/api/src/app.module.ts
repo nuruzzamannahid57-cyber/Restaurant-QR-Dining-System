@@ -16,6 +16,8 @@ import { CsrfService } from './security/csrf.service';
 import { JwtAuthGuard } from './security/jwt-auth.guard';
 import { RolesGuard } from './security/roles.guard';
 import { StepUpGuard } from './security/step-up.guard';
+import { AnalyticsModule } from './analytics/analytics.module';
+import { GamesModule } from './games/games.module';
 import { SettingsModule } from './settings/settings.module';
 import { TrafficModule } from './traffic/traffic.module';
 import { FloorModule } from './floor/floor.module';
@@ -64,6 +66,8 @@ const globalGuards: Provider[] = [
     PaymentsModule,
     ReconciliationModule,
     ReviewsModule,
+    GamesModule,
+    AnalyticsModule,
     RealtimeModule,
     UploadsModule,
     UsersModule,

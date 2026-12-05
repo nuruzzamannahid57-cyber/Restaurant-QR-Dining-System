@@ -1,6 +1,7 @@
 import { Global, Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { DatabaseModule } from '../database/database.module';
+import { GameSocketBridge } from './game-socket.bridge';
 import { RealtimeBus } from './realtime.bus';
 import { RealtimeGateway } from './realtime.gateway';
 
@@ -12,7 +13,7 @@ import { RealtimeGateway } from './realtime.gateway';
 @Global()
 @Module({
   imports: [AuthModule, DatabaseModule],
-  providers: [RealtimeBus, RealtimeGateway],
-  exports: [RealtimeBus],
+  providers: [RealtimeBus, GameSocketBridge, RealtimeGateway],
+  exports: [RealtimeBus, GameSocketBridge],
 })
 export class RealtimeModule {}

@@ -5,7 +5,7 @@ A production-ready, mobile-first QR dining platform for a single restaurant: gue
 and pay the bill (bKash / Nagad / Rocket, card or bank via SSLCommerz or aamarPay, or cash), and leave a moderated
 review. Staff get a kitchen display, waiter console, cashier console and an admin back office.
 
-Currency: **BDT (৳)** · Languages: **English + বাংলা** · Status: **Step 3 (backend foundation) — awaiting approval**
+Currency: **BDT (৳)** · Languages: **English + বাংলা** · Status: **Step 6 (games + analytics backend) — awaiting approval**
 
 ## What exists right now
 
@@ -16,10 +16,17 @@ Currency: **BDT (৳)** · Languages: **English + বাংলা** · Status: *
 | Prisma schema (36 models, 28 enums) + hand-written initial migration, executed against PostgreSQL 16 in CI                                                                                                     | Seed of 10 tables / 30 dishes / sample orders (needs the menu modules)                   |
 | Auth: argon2id, mandatory TOTP for **every** staff role with an enrolment grace window, pinned-alg JWT (10 min), rotating refresh with reuse detection, `__Host-` cookies, CSRF double-submit, step-up re-auth | Email (Nodemailer/Resend), PDF bills                                                     |
 | RBAC with a CI-enforced authorization matrix, staff administration, restaurant settings, hash-chained audit log                                                                                                | Socket.IO gateway                                                                        |
-| Venue-aware rate limiting (a restaurant is never blocked as a whole), structured logs with scrubbing, security headers                                                                                         |                                                                                          |
+| Venue-aware rate limiting (a restaurant is never blocked as a whole), structured logs with scrubbing, security headers                                                                                         | Customer PWA, kitchen/waiter/cashier/admin screens (steps 7–9)                           |
+| Games (4 server-authoritative engines, preset reactions only, daily leaderboard, prize coupons) and ADMIN analytics (DoD/MoM/YoY in integer paisa, peak hours, turnover, ratings, CSV/XLSX export)             | UI for either                                                                            |
 | CI (lint, typecheck, unit + e2e, migrations on real Postgres, CodeQL, Semgrep, gitleaks, npm audit, Trivy, SBOM), Dockerfile, seed script                                                                      |                                                                                          |
 
-159 tests across 18 suites — see [docs/test-cases/foundation.md](docs/test-cases/foundation.md) for the executed plan.
+354 tests across 41 suites (2 suites skipped locally: the ClamAV and PostgreSQL-only ones), 7 skipped.
+
+The API now covers the whole guest and staff backend: floor/sessions, bilingual menu, multi-round
+ordering with ETA, kitchen display, billing and payments (cash, bKash/Nagad/Rocket via SSLCommerz or
+aamarPay, refunds, e-bill by email), reviews, **table-vs-table games** and **admin analytics with
+formula-injection-safe exports**. See [docs/decisions.md](docs/decisions.md) D-36…D-43 for the
+reasoning behind the last two steps.
 
 ## Docs
 
@@ -136,7 +143,7 @@ Go-live requires an independent penetration test — see
 1. ✅ Architecture + ERD + Prisma schema + security design (approved)
 2. ✅ REST + WebSocket API specification (approved)
 3. ✅ Backend foundation: monorepo, config, Prisma, auth/RBAC, users, settings, audit, rate limiting, CI, Docker ← **current gate**
-4. Backend modules: tables/QR → menu → sessions/orders/ETA → waiter calls → billing/payments → reviews → games → analytics
+4. ✅ Backend modules: tables/QR → menu → sessions/orders/ETA → waiter calls → billing/payments → reviews → games → analytics ← **current gate**
 5. Customer PWA
 6. Kitchen / waiter / cashier screens
 7. Admin screens

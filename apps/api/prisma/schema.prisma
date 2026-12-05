@@ -360,6 +360,12 @@ model RestaurantSettings {
   wifiSecurity              String   @default("WPA") @map("wifi_security")
   wifiHidden                Boolean  @default(false) @map("wifi_hidden")
   gamesEnabled              Boolean  @default(true) @map("games_enabled")
+  /// Prizes are opt-in: a coupon is money, and it is issued by a game result.
+  gamePrizesEnabled         Boolean       @default(false) @map("game_prizes_enabled")
+  /// How many prize coupons one table may win in a day (abuse limit).
+  gamePrizeWinsPerDay       Int           @default(1) @map("game_prize_wins_per_day")
+  gamePrizeDiscountType     DiscountType  @default(PERCENT) @map("game_prize_discount_type")
+  gamePrizeDiscountValue    Decimal       @default(10.00) @map("game_prize_discount_value") @db.Decimal(10, 2)
   reviewsAutoPublish        Boolean  @default(true) @map("reviews_auto_publish")
   sessionTtlMinutes         Int      @default(240) @map("session_ttl_minutes")
   bookingAutoReleaseMinutes Int      @default(15) @map("booking_auto_release_minutes")
@@ -1035,6 +1041,8 @@ model GameRoom {
   state       Json?
   winnerTableId String?      @map("winner_table_id") @db.Uuid
   createdAt   DateTime       @default(now()) @map("created_at")
+  /// Bumped on every move; the idle-room sweep reads it.
+  updatedAt   DateTime       @updatedAt @map("updated_at")
   startedAt   DateTime?      @map("started_at")
   endedAt     DateTime?      @map("ended_at")
 

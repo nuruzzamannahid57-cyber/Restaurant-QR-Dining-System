@@ -711,6 +711,137 @@ export const AUTHORIZATION_MATRIX: readonly RouteRule[] = [
     roles: ['ADMIN'],
     rateLimit: 'admin.audit.verify',
   },
+
+  // ── step 6: games (guest) ──────────────────────────────────────────────
+  { method: 'GET', path: '/games', access: 'public', roles: [], rateLimit: 'guest.games_lobby' },
+  {
+    method: 'GET',
+    path: '/games/leaderboard',
+    access: 'public',
+    roles: [],
+    rateLimit: 'guest.games_leaderboard',
+  },
+  {
+    method: 'GET',
+    path: '/games/rooms',
+    access: 'public',
+    roles: [],
+    rateLimit: 'guest.games_rooms',
+  },
+  {
+    method: 'POST',
+    path: '/games/rooms',
+    access: 'public',
+    roles: [],
+    skipCsrf: true,
+    rateLimit: 'guest.game_create',
+  },
+  {
+    method: 'GET',
+    path: '/games/rooms/:code',
+    access: 'public',
+    roles: [],
+    rateLimit: 'guest.game_room',
+  },
+  {
+    method: 'POST',
+    path: '/games/rooms/:code/join',
+    access: 'public',
+    roles: [],
+    skipCsrf: true,
+    rateLimit: 'guest.game_join',
+  },
+  {
+    method: 'POST',
+    path: '/games/moves',
+    access: 'public',
+    roles: [],
+    skipCsrf: true,
+    rateLimit: 'guest.game_move',
+  },
+  {
+    method: 'POST',
+    path: '/games/rooms/:code/reactions',
+    access: 'public',
+    roles: [],
+    skipCsrf: true,
+    rateLimit: 'guest.game_reaction',
+  },
+
+  // ── step 6: games (admin) ──────────────────────────────────────────────
+  {
+    method: 'GET',
+    path: '/admin/games',
+    access: 'staff',
+    roles: ['ADMIN'],
+    rateLimit: 'admin.games_list',
+  },
+  {
+    method: 'POST',
+    path: '/admin/games/:code/toggle',
+    access: 'staff',
+    roles: ['ADMIN'],
+    rateLimit: 'admin.games_toggle',
+  },
+
+  // ── step 6: analytics (admin) ──────────────────────────────────────────
+  {
+    method: 'GET',
+    path: '/admin/analytics/summary',
+    access: 'staff',
+    roles: ['ADMIN'],
+    rateLimit: 'admin.analytics_summary',
+  },
+  {
+    method: 'GET',
+    path: '/admin/analytics/timeseries',
+    access: 'staff',
+    roles: ['ADMIN'],
+    rateLimit: 'admin.analytics_timeseries',
+  },
+  {
+    method: 'GET',
+    path: '/admin/analytics/top-items',
+    access: 'staff',
+    roles: ['ADMIN'],
+    rateLimit: 'admin.analytics_top_items',
+  },
+  {
+    method: 'GET',
+    path: '/admin/analytics/peak-hours',
+    access: 'staff',
+    roles: ['ADMIN'],
+    rateLimit: 'admin.analytics_peak_hours',
+  },
+  {
+    method: 'GET',
+    path: '/admin/analytics/payment-methods',
+    access: 'staff',
+    roles: ['ADMIN'],
+    rateLimit: 'admin.analytics_payment_methods',
+  },
+  {
+    method: 'GET',
+    path: '/admin/analytics/table-turnover',
+    access: 'staff',
+    roles: ['ADMIN'],
+    rateLimit: 'admin.analytics_turnover',
+  },
+  {
+    method: 'GET',
+    path: '/admin/analytics/ratings',
+    access: 'staff',
+    roles: ['ADMIN'],
+    rateLimit: 'admin.analytics_ratings',
+  },
+  {
+    method: 'GET',
+    path: '/admin/analytics/export',
+    access: 'staff',
+    roles: ['ADMIN'],
+    stepUp: 'ANALYTICS_EXPORT',
+    rateLimit: 'admin.analytics_export',
+  },
 ];
 
 export function findRule(method: string, path: string): RouteRule | undefined {

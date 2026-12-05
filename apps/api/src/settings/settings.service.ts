@@ -91,7 +91,11 @@ export class SettingsService implements OnModuleInit {
   }
 }
 
-const MONEY_KEYS = new Set(['largeCashMfaThreshold', 'dualControlRefundThreshold']);
+const MONEY_KEYS = new Set([
+  'largeCashMfaThreshold',
+  'dualControlRefundThreshold',
+  'gamePrizeDiscountValue',
+]);
 const PERCENT_KEYS = new Set(['vatPercent', 'serviceChargePercent']);
 
 function toRowPatch(patch: SettingsPatch): Partial<Omit<SettingsRow, 'id' | 'updatedAt'>> {

@@ -45,6 +45,25 @@ export function fromPaisa(paisa: number): string {
 const BDT_GROUPING = /\B(?=(\d{3})+(?!\d))/g;
 
 /** Display form used by the UI and printed bills: ৳1,250.00 */
+/**
+ * `fromPaisa` for amounts that were summed as `BigInt` (analytics). Keeps the
+ * whole pipeline integral: no `Number()` is ever applied to money (D-31).
+ */
+export function fromPaisaBig(paisa: bigint): string {
+  const negative = paisa < 0n;
+  const absolute = negative ? -paisa : paisa;
+  const whole = absolute / 100n;
+  const fraction = absolute % 100n;
+  return `${negative ? '-' : ''}${whole}.${fraction.toString().padStart(2, '0')}`;
+}
+
+/** Three-way comparison for `BigInt` amounts, for `Array.prototype.sort`. */
+export function comparePaisa(left: bigint, right: bigint): number {
+  if (left > right) return 1;
+  if (left < right) return -1;
+  return 0;
+}
+
 export function formatBdt(amount: string, options: { withSymbol?: boolean } = {}): string {
   const [whole, fraction] = toMoneyString(amount).split('.') as [string, string];
   const grouped = whole.replace(BDT_GROUPING, ',');

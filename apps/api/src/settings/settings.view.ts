@@ -15,6 +15,10 @@ export interface SettingsView {
   wifiSecurity: string;
   wifiHidden: boolean;
   gamesEnabled: boolean;
+  gamePrizesEnabled: boolean;
+  gamePrizeWinsPerDay: number;
+  gamePrizeDiscountType: 'PERCENT' | 'FLAT';
+  gamePrizeDiscountValue: string;
   reviewsAutoPublish: boolean;
   sessionTtlMinutes: number;
   bookingAutoReleaseMinutes: number;
@@ -65,6 +69,10 @@ export function toSettingsView(row: SettingsRow): SettingsView {
     wifiSecurity: row.wifiSecurity,
     wifiHidden: row.wifiHidden,
     gamesEnabled: row.gamesEnabled,
+    gamePrizesEnabled: row.gamePrizesEnabled,
+    gamePrizeWinsPerDay: row.gamePrizeWinsPerDay,
+    gamePrizeDiscountType: row.gamePrizeDiscountType,
+    gamePrizeDiscountValue: row.gamePrizeDiscountValue,
     reviewsAutoPublish: row.reviewsAutoPublish,
     sessionTtlMinutes: row.sessionTtlMinutes,
     bookingAutoReleaseMinutes: row.bookingAutoReleaseMinutes,
