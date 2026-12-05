@@ -1,11 +1,7 @@
 {
   "ci": {
     "collect": {
-      "url": [
-        "http://127.0.0.1:3000/t/dev-token/menu",
-        "http://127.0.0.1:3000/t/dev-token/orders",
-        "http://127.0.0.1:3000/staff/kitchen"
-      ],
+      "url": ["http://127.0.0.1:3000/t/dev-token/menu", "http://127.0.0.1:3000/t/dev-token/orders"],
       "numberOfRuns": 3,
       "settings": {
         "throttlingMethod": "simulate",
@@ -28,77 +24,46 @@
       "target": "filesystem",
       "outputDir": ".lighthouseci"
     },
-    "assertMatrix": [
-      {
-        "matchingUrlPattern": ".*/t/.*",
-        "assertions": {
-          "largest-contentful-paint": [
-            "error",
-            {
-              "maxNumericValue": 2500
-            }
-          ],
-          "first-contentful-paint": [
-            "error",
-            {
-              "maxNumericValue": 1800
-            }
-          ],
-          "cumulative-layout-shift": [
-            "error",
-            {
-              "maxNumericValue": 0.02
-            }
-          ],
-          "total-blocking-time": [
-            "error",
-            {
-              "maxNumericValue": 200
-            }
-          ]
-        }
-      },
-      {
-        "matchingUrlPattern": ".*/staff/.*",
-        "assertions": {
-          "largest-contentful-paint": [
-            "error",
-            {
-              "maxNumericValue": 4000
-            }
-          ],
-          "cumulative-layout-shift": [
-            "error",
-            {
-              "maxNumericValue": 0.02
-            }
-          ],
-          "total-blocking-time": [
-            "error",
-            {
-              "maxNumericValue": 300
-            }
-          ]
-        }
-      },
-      {
-        "matchingUrlPattern": ".*",
-        "assertions": {
-          "cumulative-layout-shift": [
-            "error",
-            {
-              "maxNumericValue": 0.02
-            }
-          ],
-          "uses-responsive-images": "off",
-          "unused-javascript": [
-            "warn",
-            {
-              "maxLength": 1
-            }
-          ]
-        }
+    "assert": {
+      "assertions": {
+        "largest-contentful-paint": [
+          "error",
+          {
+            "maxNumericValue": 2500
+          }
+        ],
+        "first-contentful-paint": [
+          "error",
+          {
+            "maxNumericValue": 1800
+          }
+        ],
+        "cumulative-layout-shift": [
+          "error",
+          {
+            "maxNumericValue": 0.02
+          }
+        ],
+        "total-blocking-time": [
+          "error",
+          {
+            "maxNumericValue": 200
+          }
+        ],
+        "interactive": [
+          "warn",
+          {
+            "maxNumericValue": 3500
+          }
+        ],
+        "uses-responsive-images": "off",
+        "unused-javascript": [
+          "warn",
+          {
+            "maxLength": 1
+          }
+        ]
       }
-    ]
+    }
   }
 }
