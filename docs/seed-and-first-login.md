@@ -19,6 +19,14 @@ that can alter the schema can also drop it.
 export DATABASE_URL="postgresql://postgres.<ref>:<db-password>@aws-0-<region>.pooler.supabase.com:5432/postgres?sslmode=require"
 export PERSISTENCE=prisma
 
+# The seed boots the whole application context, so it validates the full
+# environment contract, not just the connection string.
+export JWT_SECRET="$(openssl rand -hex 32)"
+export MFA_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+export PAYMENT_GATEWAY=mock
+export MOCK_GATEWAY_SECRET="$(openssl rand -hex 32)"
+export MAIL_TRANSPORT=recording
+
 npx prisma migrate deploy --schema apps/api/prisma/schema.prisma
 ```
 
@@ -26,6 +34,35 @@ The **session-mode** pooler (port `5432`, not the transaction pooler on `6543`) 
 `sslmode=require` are both load-bearing: the Prisma schema declares a single
 `env("DATABASE_URL")` with no `directUrl`, so migrations and runtime share one connection
 string, and prepared statements do not survive transaction pooling.
+
+The five extra exports are not decoration. `seed.ts` imports `AppModule` and runs it as an
+application context, so `loadConfig` validates the whole environment first; with only
+`DATABASE_URL` and `PERSISTENCE` set, a development run stops with
+
+```
+JWT_SECRET is required (min 32 characters of random data)
+MFA_ENCRYPTION_KEY is required (min 32 characters of random data)
+PAYMENT_GATEWAY is required: "sslcommerz" in production, "mock" in development and test
+MAIL_TRANSPORT must be set explicitly: "smtp" to send, or "recording" for local work
+…and the SMTP_* names that follow from MAIL_TRANSPORT
+```
+
+Those values are throwaway for a first seed — `recording` keeps e-bill mail in-process, and the
+mock gateway refuses the retired built-in secret. If you leave `MAIL_TRANSPORT` out you get
+`smtp`, which then demands real credentials; that is deliberate, because a mail path that
+silently records in production would claim bills were sent that never were.
+
+If the schema is **already** applied — the staging database is, see
+`deployment-status.md` §3 — do not run `migrate deploy`: `_prisma_migrations` is empty, so it
+would try to recreate 36 tables and 28 enums and abort on the first `already exists`. Record
+the baseline instead, once:
+
+```bash
+npx prisma migrate resolve --applied 0001_init --schema apps/api/prisma/schema.prisma
+```
+
+That writes the migration's bookkeeping row with the checksum Prisma derives from the file, and
+from then on `migrate deploy` is a no-op until the next migration. Then go straight to the seed.
 
 ## 2. Seed
 
