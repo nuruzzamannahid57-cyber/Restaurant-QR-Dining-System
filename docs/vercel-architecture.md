@@ -204,6 +204,30 @@ network the platform's own proxy sits on.
 
 ## 8. Verified, unverified, and what to watch
 
+Observed on the platform on 2026-12-05, project `qrdining-web`
+(`prj_ufRUecmEO7xL35vEq8vkFLB4T5qR`), deployment `dpl_DKWZfY5Ezd4q4wvUBnGogUDXrACe`
+of commit `a8d436d`, branch `arena/114f6c63-restaurant-qr-dining-system`:
+
+- **The build succeeds on Vercel.** `npm ci --ignore-scripts` at the repository root
+  installed 873 packages in 15 s; the shared package compiled; `next build` compiled in
+  8.9 s; the whole build took 55 s and the deployment reached `READY`. The route table
+  Vercel printed matches the local build exactly: 23 dynamic routes plus
+  `ƒ Middleware 34.8 kB`.
+- **The Node.js version is not the one this repository pins.** The build ran on
+  `v26.13.1`, and npm printed `EBADENGINE ... required: { node: '>=22.11.0 <23' }`.
+  Vercel's project default (`nodeVersion: 26.x`) wins over the `engines` field for a
+  range this specific. The build passed, but the runtime then differs from the
+  `node:22.22.3` the images use. Set **Settings → General → Node.js Version** to `22.x`
+  before going live, or the two deployments of the same commit are not the same runtime.
+- **Deployments are behind Vercel Authentication.** The team's default protection is
+  `all_except_custom_domains`, so a request to the `*.vercel.app` alias is answered with
+  a Vercel login page, not with the app. That is a sane default and it was left alone;
+  it is also why the runtime checks in §7 step 4 could not be run from here. Attaching a
+  custom domain exempts it, which is the point at which those checks become possible.
+- One advisory warning: `The Next.js plugin was not detected in your ESLint
+configuration` — the repository lints with its own root config, so this is expected
+  and not a failure.
+
 Verified in this checkout (2026-12-05):
 
 - `next build` of `apps/web` succeeds against a workspace build of `@qrdining/shared`,
@@ -232,10 +256,20 @@ Not verified here:
 
 ## 9. What the preview deployment proves
 
-A preview built from this branch shows the app rendering, the nonce CSP being served,
-static assets and fonts resolving, and `/healthz` answering. It is **not** a working
-restaurant: with no `API_ORIGIN` set, `/api/*` rewrites to `127.0.0.1:3001` and every
-data-backed page fails. Set `API_ORIGIN` and redeploy once an API host exists.
+The deployment that exists today proves the build, the route table and the middleware
+bundle; it is **not** a working restaurant. Two things are missing, and both are
+deliberate rather than broken:
+
+- no `API_ORIGIN`, so `/api/*` rewrites to `127.0.0.1:3001` and every data-backed page
+  fails until an API host is set and the project redeployed (the value is baked into the
+  rewrite at build time);
+- the Vercel Authentication gate described in §8, so the `*.vercel.app` alias answers
+  with a login page until a custom domain is attached.
+
+What it does prove is the part that could have gone wrong: a workspace monorepo builds
+on Vercel with the commands in `apps/web/vercel.json`, the middleware is edge-compatible
+(including `Buffer` and Web Crypto in the CSP and assertion code), and nothing in the app
+needs a live API at build time.
 
 ## 10. Cost
 

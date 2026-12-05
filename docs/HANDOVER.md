@@ -433,10 +433,17 @@ Measured on this checkout at branch head (`npx jest --runInBand` in `apps/api`,
   does not have: `test/prisma-db.e2e-spec.ts` (`TEST_PERSISTENCE=prisma` plus a real
   PostgreSQL) and `test/uploads-clamav.e2e-spec.ts` (a reachable clamd). The e2e journey
   suites run against the in-memory driver and do run.
-- **Web** — **10 files, 42 tests passed**.
+- **Web** — **10 files, 47 tests passed** (five of them added by the Vercel pass: the
+  platform-selected client-address cases in `apps/web/src/lib/edge-assertion.test.ts`).
 - Typecheck clean across shared, api and web (`npm run typecheck`). ESLint clean
   (`npx eslint .`). Prettier clean. Dependency pins exact (67 checked,
   `scripts/check-pinned-deps.mjs`).
+- **Vercel** — the web tier builds and deploys there. Deployment `dpl_DKWZfY5Ezd4q4wvUBnGogUDXrACe`
+  of `a8d436d` reached `READY` in 55 s; 873 packages installed, 23 dynamic routes and
+  `ƒ Middleware 34.8 kB`. The runtime is _not_ verified: the team's Vercel
+  Authentication gate answers `*.vercel.app` with a login page, and there is no API host
+  yet to rewrite `/api/*` to. Details and the Node 26-vs-22 mismatch:
+  [`vercel-architecture.md`](vercel-architecture.md) §8.
 - New in this pass and covered by tests: the edge assertion (28 assertions across
   `apps/api/src/traffic/{edge-assertion,edge-trust.middleware}.spec.ts`,
   `apps/web/src/lib/{edge-assertion,edge-proxy}.test.ts`, including a pinned HMAC vector
