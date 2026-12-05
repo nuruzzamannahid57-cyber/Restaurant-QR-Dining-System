@@ -468,12 +468,15 @@ session that begins before local midnight when the suite happens to run just aft
   live-ClamAV job, the compose smoke in `deployment.md` §2), so this is a CI plumbing
   failure, not a finding about the app; it is launch blocker #21 and nobody should read the
   red check as "ZAP found something".
-- **Nothing Cloudflare-specific has run.** There was no account to deploy to, so
-  `wrangler deploy`, the OpenNext build, Socket.IO through a service binding, clamd inside
-  the container image, the container's cold start, the managed-Postgres connection and the
-  WAF rules are all unexecuted. The smoke script has been syntax-checked, not run. The full
-  list, with how to close each one, is
-  [cloudflare-architecture.md](cloudflare-architecture.md) §10.
+- **No Cloudflare deployment has happened.** The toolchain was run on 2026-12-05:
+  `opennextjs-cloudflare build` succeeds, and `wrangler deploy --dry-run` validates both
+  Workers (web: 5.55 MB total / 1.10 MB gzip with all four bindings; API: 55 KiB / 13.7 KiB
+  gzip with the container and six variables). `wrangler whoami` is unauthenticated and
+  `wrangler deploy --temporary` fails with `fetch failed` — this sandbox has no route to
+  Cloudflare's API and no credentials, so nothing is live. Socket.IO through a service
+  binding, clamd inside the container image, the cold start, the managed-Postgres connection
+  and the WAF rules remain unexecuted; the smoke script has been syntax-checked, not run.
+  Full list: [cloudflare-architecture.md](cloudflare-architecture.md) §10.
 
 **Known gaps an operator inherits (not fixed on this branch, each with an owner in
 [launch-blockers.md](launch-blockers.md)):**
@@ -485,3 +488,6 @@ session that begins before local midnight when the suite happens to run just aft
    `ClamavSignaturesStale` alert lives in `deploy/observability/alerts.yml` and scrapes a
    host that does not exist there.
 4. In-memory rate-limit and MFA-challenge state resets on every restart (D-38, ADR CF-9).
+5. The container uses Cloudflare's deprecated `default` scheduling policy (ADR CF-13,
+   blocker #22). Migrating drops `max_instances`, which is the setting that keeps Socket.IO
+   on one instance — so the migration must enforce that rule in code.

@@ -357,6 +357,33 @@ Rollback: `wrangler rollback qrdining-web`, or re-run the workflow with the prev
 **Consequence.** The workflow is gated on `vars.CLOUDFLARE_DEPLOY_ENABLED`, so a fork cannot
 deploy with someone else's account and an unconfigured repository does not show a red check.
 
+### CF-13 — The container scheduling policy is deprecated, and migrating costs a guarantee
+
+`wrangler deploy --dry-run` reports it plainly: _"wrangler deploy detected deprecated scheduling
+in your configuration"_ for `ApiContainer`. The `Container` class this Worker uses sits on the
+`default` scheduling policy, which Cloudflare is retiring.
+
+It cannot be fixed by setting a flag. Per Cloudflare's migration guide, moving to the
+`durable_object` policy means a **replacement Container application**: a new Durable Object
+class written against the Durable Object Container API (not the `Container` class), port
+readiness, proxying and sleep timeouts rebuilt by hand, and the image published to
+Cloudflare's managed registry instead of GHCR. Two consequences matter more than the work:
+
+- **`max_instances` is not supported** on the new policy. The "exactly one container" property
+  that makes Socket.IO's in-process rooms sound (CF-8) stops being a deployment setting and
+  becomes something the Worker has to enforce.
+- **The instance size moves into code** (`ctx.container.start({ instance: 'standard-2' })`)
+  instead of `instance_type` in configuration — so a sizing change becomes a deploy, which is
+  fine, but one more thing that is no longer declarative.
+
+**Decision for this pass: ship on the `default` policy, with the warning tolerated and the
+migration written down.** The alternative — a half-migrated container whose Socket.IO
+behaviour nobody has tested — is worse than a deprecation notice. The migration is launch
+blocker #22 with the property it must preserve named in the same row.
+
+**Evidence.** The warning is reproduced by `wrangler deploy --dry-run` in
+`infra/cloudflare/api`; the bindings, variables and container reference all validate under it.
+
 ---
 
 ## 6. What survives a restart
@@ -437,6 +464,20 @@ Cloudflare-specific, because the failure modes inside the container are the same
 ---
 
 ## 10. Verified, unverified, and the risks that remain
+
+**Verified by running the toolchain (2026-12-05, this checkout):**
+
+- `npx opennextjs-cloudflare build` in `apps/web` — the adapter builds this app, including
+  the nonce-CSP middleware, into `.open-next/worker.js`. The build that was only "assumed
+  possible" in earlier drafts now has a log line.
+- `wrangler deploy --dry-run` for the web Worker — 107 asset files, **5.55 MB total / 1.10 MB
+  gzip** upload, with `API` (service binding), `IMAGES`, `ASSETS` and both vars resolved.
+- `wrangler deploy --dry-run` for the API Worker — **55 KiB / 13.7 KiB gzip**, one Durable
+  Object binding, one container reference, and the six environment variables that matter
+  (`EDGE_TRUST_MODE=required` among them).
+- `wrangler whoami` — not authenticated, and `wrangler deploy --temporary` fails with
+  `fetch failed`: this sandbox has no route to Cloudflare's API and no credentials. **No live
+  deploy has happened**, and none can happen from here.
 
 **Verified in this repository (by a test or a script that runs in CI):**
 

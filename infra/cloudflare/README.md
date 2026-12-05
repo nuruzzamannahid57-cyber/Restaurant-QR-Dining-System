@@ -47,7 +47,7 @@ docker push ghcr.io/<owner>/<repo>-api-cloudflare:<tag>
 # 2. The API Worker. Substitute the digest; the committed config keeps a placeholder
 #    on purpose, so a deploy can never silently be "whatever the tag points at".
 cd infra/cloudflare/api
-npm install --no-audit --no-fund
+npm ci                     # the lockfile is committed; the tooling is pinned like the app
 sed "s/REPLACE_WITH_RELEASE_DIGEST/sha256:<digest>/" wrangler.jsonc > wrangler.deploy.jsonc
 npx wrangler secret put DATABASE_URL        -c wrangler.deploy.jsonc
 npx wrangler secret put JWT_SECRET          -c wrangler.deploy.jsonc

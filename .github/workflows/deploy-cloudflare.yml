@@ -121,8 +121,11 @@ jobs:
           echo "value=$digest" >> "$GITHUB_OUTPUT"
           echo "Deploying ${REGISTRY}/${IMAGE}@${digest}"
 
+      # `npm ci` against the lockfile that ships with the Worker: the deploy tooling is
+      # pinned in the same way the application's is, so a run cannot pick a different
+      # wrangler or containers library than the one that was reviewed.
       - name: Install the Worker tooling
-        run: npm install --no-audit --no-fund --prefix infra/cloudflare/api
+        run: npm ci --prefix infra/cloudflare/api
 
       # The digest is the only thing that changes between deploys, so it is substituted
       # into a copy of the committed config rather than committed per release: the

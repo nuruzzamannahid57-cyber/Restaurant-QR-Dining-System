@@ -15,6 +15,11 @@
   "preview_urls": false,
   "routes": [],
 
+  // NOTE: this uses the `default` container scheduling policy, which Cloudflare is
+  // retiring — `wrangler deploy` says so. Migrating is not a flag: it needs a replacement
+  // Durable Object class on the Durable Object Container API, an image in Cloudflare's
+  // managed registry, and it drops `max_instances` (the property Socket.IO depends on).
+  // Decision and consequence: docs/cloudflare-architecture.md ADR CF-13, blocker #22.
   "containers": [
     {
       "class_name": "ApiContainer",
