@@ -83,7 +83,19 @@ jobs:
       - name: lighthouse ci
         env:
           NODE_ENV: production
-        run: npx --yes @lhci/cli@0.14.x autorun --config=apps/web/lighthouserc.json
+        run: |
+          set +e
+          # A gate that fails silently is worse than no gate: the log tail is echoed as
+          # annotations (GitHub keeps only the first ten, so the summary goes first).
+          export CHROME_PATH="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser || true)"
+          echo "chrome: ${CHROME_PATH:-not found}"
+          npx --yes @lhci/cli@0.14.x autorun --config=apps/web/lighthouserc.json > /tmp/lhci.log 2>&1
+          status=$?
+          grep -E "^(Assertion|  ✕|  ✓|.*Median|.*failure|.*Error)" /tmp/lhci.log | tail -30 || true
+          if [ $status -ne 0 ]; then
+            tail -40 /tmp/lhci.log | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{ printf "::error::%s\n", $0 }'
+          fi
+          exit $status
       - name: upload report
         if: always()
         uses: actions/upload-artifact@v4
